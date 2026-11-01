@@ -21,7 +21,7 @@ func visit(_ element: AXUIElement, depth: Int) {
     let label = attr(element, kAXDescriptionAttribute) as? String ?? ""
     let value = attr(element, kAXValueAttribute) as? String ?? ""
     print(String(repeating: " ", count: depth), role, title, label, value)
-    if !pressed, role == kAXButtonRole, let requested, requested == title || requested == label {
+    if !pressed, [kAXButtonRole, kAXMenuBarItemRole].contains(role), let requested, requested == title || requested == label {
         if physical, let p = attr(element, kAXPositionAttribute), let s = attr(element, kAXSizeAttribute) {
             var point = CGPoint.zero
             var size = CGSize.zero
@@ -48,4 +48,7 @@ func visit(_ element: AXUIElement, depth: Int) {
     for child in attr(element, kAXChildrenAttribute) as? [AXUIElement] ?? [] { visit(child, depth: depth + 1) }
 }
 for window in attr(root, kAXWindowsAttribute) as? [AXUIElement] ?? [] { visit(window, depth: 0) }
+if !pressed, let extras = attr(root, kAXExtrasMenuBarAttribute), CFGetTypeID(extras) == AXUIElementGetTypeID() {
+    visit(extras as! AXUIElement, depth: 0)
+}
 if requested != nil && !pressed { exit(2) }

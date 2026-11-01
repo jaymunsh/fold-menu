@@ -18,11 +18,14 @@ enum MenuSession {
         // second pointer trip is needed when the item supports native AXPress.
         var ownerPID: pid_t = 0
         AXUIElementGetPid(item.element, &ownerPID)
-        guard let rect = menuElementFrame(item.element),
-              let host = MenuTransport.host(at: CGPoint(x: rect.midX, y: rect.midY)), host.visible else {
+        let hosted = ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27
+        guard let rect = hosted ? item.frame : menuElementFrame(item.element), isInMenuBarStrip(rect) else {
             throw PlacementError("메뉴를 열 아이콘이 아직 화면에 보이지 않아요.")
         }
-        let owners: Set<pid_t> = [ownerPID, host.pid]
+        let host = hosted ? nil : MenuTransport.host(at: CGPoint(x: rect.midX, y: rect.midY))
+        guard hosted || host?.visible == true else { throw PlacementError("메뉴를 열 아이콘 창을 찾지 못했어요.") }
+        let agentPID = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MenuBarAgent").first?.processIdentifier
+        let owners: Set<pid_t> = Set([ownerPID, host?.pid, hosted ? agentPID : nil].compactMap { $0 })
         let baseline = windows(for: owners)
         let wasFrontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier == ownerPID
         try Task.checkCancellation()
@@ -31,6 +34,7 @@ enum MenuSession {
             menuOperationDiagnostics.record("menu.press", detail: "AXPress requested")
             trace("native press requested \(item.id)")
         case .unsupported:
+            guard let host else { throw PlacementError("이 항목은 손쉬운 사용으로 메뉴를 열 수 없습니다.") }
             menuOperationDiagnostics.record("menu.press", detail: "AXPress unsupported; pointer fallback")
             trace("native press unsupported; pointer fallback \(item.id)")
             try await MenuTransport.click(at: CGPoint(x: rect.midX, y: rect.midY), host: host)

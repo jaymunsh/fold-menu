@@ -1,0 +1,69 @@
+import Foundation
+
+/// The system's per-app switches, not a global assessment-mode restriction.
+/// Unknown fields and non-bundle rows are retained byte-for-byte as values.
+enum MenuBarVisibilityPreferences {
+    enum Failure: LocalizedError {
+        case invalidFormat, missingTarget
+        var errorDescription: String? {
+            switch self {
+            case .invalidFormat: return "현재 macOS의 메뉴바 설정 형식을 확인할 수 없습니다. 항목은 펼친 상태로 유지합니다."
+            case .missingTarget: return "시스템 메뉴바 설정에서 선택한 앱을 찾지 못했습니다."
+            }
+        }
+    }
+
+    private static func decode(_ data: Data) throws -> ([String: Any], [Any]) {
+        guard let outer = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let encoded = outer["trackedApplications"] as? Data,
+              let rows = try? PropertyListSerialization.propertyList(from: encoded, format: nil) as? [Any],
+              rows.count.isMultiple(of: 2) else { throw Failure.invalidFormat }
+        return (outer, rows)
+    }
+
+    private static func identifier(_ key: Any) -> String? {
+        ((key as? [String: Any])?["bundle"] as? [String: Any])?["_0"] as? String
+    }
+
+    // Some applications host their menu item in a helper bundle (Docker).
+    // Only accept the explicit, unambiguous one-item association supplied by
+    // macOS; never infer ownership from a bundle prefix or application name.
+    private static func identifiers(_ key: Any, entry: [String: Any]) -> Set<String> {
+        guard let owner = identifier(key) else { return [] }
+        var ids: Set<String> = [owner]
+        if let locations = entry["menuItemLocations"] as? [Any], locations.count == 1,
+           let helper = identifier(locations[0]) { ids.insert(helper) }
+        return ids
+    }
+
+    static func states(_ data: Data) throws -> [String: Bool] {
+        let (_, rows) = try decode(data)
+        var result: [String: Bool] = [:]
+        for offset in stride(from: 0, to: rows.count, by: 2) {
+            guard identifier(rows[offset]) != nil else { continue }
+            guard let entry = rows[offset + 1] as? [String: Any],
+                  let allowed = entry["isAllowed"] as? Bool else { throw Failure.invalidFormat }
+            for id in identifiers(rows[offset], entry: entry) {
+                guard result[id] == nil else { throw Failure.invalidFormat }
+                result[id] = allowed
+            }
+        }
+        return result
+    }
+
+    static func updating(_ data: Data, changes: [String: Bool]) throws -> Data {
+        let available = try states(data)
+        guard changes.keys.allSatisfy({ available[$0] != nil }) else { throw Failure.missingTarget }
+        var (outer, rows) = try decode(data)
+        for offset in stride(from: 0, to: rows.count, by: 2) {
+            guard var entry = rows[offset + 1] as? [String: Any] else { continue }
+            let requested = Set(identifiers(rows[offset], entry: entry).compactMap { changes[$0] })
+            guard requested.count <= 1 else { throw Failure.invalidFormat }
+            guard let allowed = requested.first else { continue }
+            entry["isAllowed"] = allowed
+            rows[offset + 1] = entry
+        }
+        outer["trackedApplications"] = try PropertyListSerialization.data(fromPropertyList: rows, format: .binary, options: 0)
+        return try PropertyListSerialization.data(fromPropertyList: outer, format: .binary, options: 0)
+    }
+}

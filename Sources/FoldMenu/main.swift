@@ -91,13 +91,31 @@ final class MenuStore: ObservableObject {
         items.filter { folderIDs.contains($0.id) }.sorted { $0.frame.minX < $1.frame.minX }
     }
 
-    func captureFolderItems(leftOf folderX: CGFloat) {
+    @discardableResult
+    func captureFolderItems(leftOf folderX: CGFloat) -> Bool {
+        if ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27 {
+            guard let snapshot = HostedMenuSnapshot.read(),
+                  let own = snapshot.items.first(where: { $0.pid == getpid() }) else {
+                message = "메뉴바 순서를 확인하지 못해 기존 선택을 유지합니다."
+                return false
+            }
+            let before = Set(snapshot.items.filter { $0.displayIndex == own.displayIndex && $0.frame.midX < own.frame.midX }.map(\.pid))
+            folderIDs = Set(items.filter { item in
+                var pid: pid_t = 0
+                return AXUIElementGetPid(item.element, &pid) == .success && before.contains(pid)
+            }.map(\.id))
+            UserDefaults.standard.set(Array(folderIDs), forKey: "folderIDs.v2")
+            UserDefaults.standard.set(true, forKey: "layout.v2.completed")
+            UserDefaults.standard.synchronize()
+            return true
+        }
         let displays = activeDisplayBounds()
         let visible = items.filter { MenuBarGeometry.contains($0.frame, displays: displays) }
         folderIDs = Set(visible.filter { $0.frame.midX < folderX }.map(\.id))
         UserDefaults.standard.set(Array(folderIDs), forKey: "folderIDs.v2")
         UserDefaults.standard.set(true, forKey: "layout.v2.completed")
         UserDefaults.standard.synchronize()
+        return true
     }
 
     func requestAccessibility() {
@@ -146,6 +164,20 @@ final class MenuStore: ObservableObject {
 
     private func scanNextApplication(at index: Int) {
         guard index < scanApplications.count else {
+            if ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27,
+               let snapshot = HostedMenuSnapshot.read() {
+                // Some hosted apps no longer publish AXExtrasMenuBar while
+                // overflowed. Retain the real source element from MenuBarAgent.
+                for app in scanApplications {
+                    guard let owner = app.bundleIdentifier,
+                          !scanResults.contains(where: { $0.id.hasPrefix(owner + ":") }),
+                          let hosts = snapshot.singleItems(for: app.processIdentifier), let host = hosts.first else { continue }
+                    let id = owner + ":0"
+                    let icon = scanIcons?.icon(for: id) ?? app.icon ?? NSImage(systemSymbolName: "app", accessibilityDescription: nil)!
+                    scanResults.append(MenuItem(id: id, name: app.localizedName ?? owner, icon: icon,
+                                                element: host.element, frame: host.frame))
+                }
+            }
             items = scanResults.sorted { $0.frame.minX < $1.frame.minX }
             scanApplications = []
             scanResults = []
@@ -242,7 +274,7 @@ struct FolderView: View {
                                     .frame(width: 24, height: 24).frame(width: 38, height: 38)
                             }
                             .buttonStyle(.plain).help(item.name).accessibilityLabel(item.name)
-                            .disabled(store.arranging)
+                            .disabled(store.arranging || (ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27 && !store.collapsed))
                         }
                     }.padding(2)
                 }.frame(height: 44)
@@ -273,6 +305,7 @@ struct SettingsView: View {
     var close: () -> Void
     var cancel: () -> Void
     var refold: () -> Void
+    var requestMenuBarAccess: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -294,6 +327,9 @@ struct SettingsView: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
             if !store.trusted { Button("손쉬운 사용 허용") { store.requestAccessibility() } }
+            if ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27 {
+                Button("메뉴바 설정 파일 허용", action: requestMenuBarAccess)
+            }
             if !CGPreflightScreenCaptureAccess() {
                 Button("화면 기록 허용 — 실제 상태 아이콘 표시") { store.requestScreenRecording() }
             }
@@ -347,6 +383,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var wakeRecoveryAttempts = 0
     private var indicatorObservation: AnyCancellable?
     private var indicatorCount = 0
+    private var nativeController: NativeMenuBarController?
+    private var terminationRequested = false
+    private var usesNativeVisibility: Bool { ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27 }
     private var folderMirrorWindowIDs: Set<CGWindowID> {
         Set(folderOverlays.values.compactMap { CGWindowID(exactly: $0.panel.windowNumber) })
     }
@@ -359,6 +398,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        MenuBarVisibilityAccess.activateSavedBookmark()
         store.borrowedCount = borrowedAnchors.count
         folder = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         folder.autosaveName = "FoldMenu.Folder.v2"
@@ -366,6 +406,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         folder.button?.target = self
         folder.button?.action = #selector(folderClicked(_:))
         folder.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        if usesNativeVisibility {
+            nativeController = NativeMenuBarController(store: store, folder: folder, showError: { [weak self] in self?.showFolderPanel() })
+        }
         installWakeRecoveryObservers()
         indicatorObservation = Publishers.CombineLatest(store.$items, store.$folderIDs)
             .map { FolderIndicator.count(availableIDs: $0.0.map(\.id), selectedIDs: $0.1) }
@@ -382,7 +425,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             store: store,
             settings: { [weak self] in self?.openSettings() },
             activate: { [weak self] item in self?.activate(item) },
-            cancel: { [weak self] in self?.menuTask?.cancel() },
+            cancel: { [weak self] in self?.cancelCurrentOperation() },
             restore: { [weak self] in self?.restoreBorrowedItems() },
             refold: { [weak self] in self?.retryCollapse() }
         ).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16)))
@@ -404,29 +447,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             trace("outside dismiss type=\(event.type.rawValue) point=\(point)")
             self.panel.orderOut(nil)
         }
-        store.refresh { [weak self] in
-            guard let self else { return }
-            if self.store.trusted {
-                self.discoveryScanPolicy.recordCompletedScan(
-                    fingerprint: MenuTransport.statusWindowFingerprint(),
-                    now: ProcessInfo.processInfo.systemUptime
-                )
+        if let nativeController {
+            Task { @MainActor [weak self] in
+                do {
+                    try await nativeController.recoverBeforeStartup()
+                    self?.startInitialScan()
+                } catch {
+                    self?.store.message = error.localizedDescription
+                    self?.openSettings()
+                }
             }
-            trace("startup scan items=\(self.store.items.count) selected=\(self.store.folderIDs.count) borrowed=\(self.borrowedAnchors.count) trusted=\(self.store.trusted)")
-            let startupAction = BorrowedRestorePolicy.startupAction(
-                layoutCompleted: UserDefaults.standard.bool(forKey: "layout.v2.completed"),
-                selectedCount: self.store.folderIDs.count,
-                borrowedCount: self.borrowedAnchors.count
-            )
-            switch startupAction {
-            case .none:
-                break
-            case .collapse:
-                self.scheduleSafeInitialCollapse()
-            case .collapseAndRestoreBorrowed:
-                self.scheduleSafeInitialCollapse(restoreBorrowed: true)
-            }
-        }
+        } else { startInitialScan() }
         discoveryTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, !self.store.arranging, !self.wakeRecoveryInProgress else { return }
@@ -458,6 +489,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     return
                 }
                 guard self.store.collapsed, !self.store.scanning else { return }
+                if let nativeController = self.nativeController { nativeController.validate(); return }
                 let fingerprint = MenuTransport.statusWindowFingerprint()
                 guard self.discoveryScanPolicy.shouldScan(
                     fingerprint: fingerprint,
@@ -476,15 +508,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 }
             }
         }
+        updateAnchorTimer()
+        if !store.trusted || CommandLine.arguments.contains("--settings") { openSettings() }
+    }
+
+    private func stopAnchorTimer() {
+        guard anchorTimer != nil else { return }
+        anchorTimer?.invalidate()
+        anchorTimer = nil
+        trace("anchor timer stopped")
+    }
+
+    private func updateAnchorTimer() {
+        let needsTimer = !usesNativeVisibility || settingsNeedsPresentation || settingsWindow?.isVisible == true
+        guard needsTimer else { stopAnchorTimer(); return }
+        guard anchorTimer == nil else { return }
+        trace("anchor timer started")
         anchorTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.showFolderOverlay()
+                if self.usesNativeVisibility && !self.settingsNeedsPresentation && self.settingsWindow?.isVisible != true {
+                    self.stopAnchorTimer()
+                    return
+                }
+                if !self.usesNativeVisibility { self.showFolderOverlay() }
                 if self.settingsNeedsPresentation { self.presentSettingsIfReady() }
                 else if self.settingsWindow?.isVisible == true { self.positionSettingsUnderFolder() }
             }
         }
-        if !store.trusted || CommandLine.arguments.contains("--settings") { openSettings() }
+    }
+
+    private func startInitialScan() {
+        store.refresh { [weak self] in
+            guard let self else { return }
+            if self.store.trusted {
+                self.discoveryScanPolicy.recordCompletedScan(
+                    fingerprint: MenuTransport.statusWindowFingerprint(),
+                    now: ProcessInfo.processInfo.systemUptime
+                )
+            }
+            trace("startup scan items=\(self.store.items.count) selected=\(self.store.folderIDs.count) borrowed=\(self.borrowedAnchors.count) trusted=\(self.store.trusted)")
+            let startupAction = BorrowedRestorePolicy.startupAction(
+                layoutCompleted: UserDefaults.standard.bool(forKey: "layout.v2.completed"),
+                selectedCount: self.store.folderIDs.count,
+                borrowedCount: self.borrowedAnchors.count
+            )
+            switch startupAction {
+            case .none:
+                break
+            case .collapse:
+                self.scheduleSafeInitialCollapse()
+            case .collapseAndRestoreBorrowed:
+                self.scheduleSafeInitialCollapse(restoreBorrowed: true)
+            }
+        }
     }
 
     private func installWakeRecoveryObservers() {
@@ -508,6 +585,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func scheduleWakeRecovery(reason: String) {
         guard !store.folderIDs.isEmpty else { return }
+        if let nativeController { nativeController.recoverAfterWake(); return }
         trace("wake recovery requested: \(reason)")
         guard !wakeRecoveryInProgress else {
             wakeRecoveryRequested = true
@@ -701,7 +779,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         for overlay in folderOverlays.values { overlay.button.image = image }
         // The expanded native item and collapsed overlay share the same glyph.
         // Never draw on the 10,000pt spacer itself.
-        if !store.collapsed { folder.button?.image = image }
+        if !store.collapsed || usesNativeVisibility { folder.button?.image = image }
         let summary = "폴더 항목 \(count)개"
         let buttons = [folder.button].compactMap { $0 } + folderOverlays.values.map(\.button)
         for button in buttons {
@@ -824,7 +902,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let explicitAnchor, let explicitDisplayID {
             anchor = explicitAnchor
             targetDisplayID = explicitDisplayID
-        } else if store.collapsed {
+        } else if store.collapsed && !usesNativeVisibility {
             let selectedOverlay = lastFolderAnchor.flatMap { folderOverlays[$0.displayID] }
                 ?? folderOverlays.values.first(where: { $0.panel.isVisible })
             guard let selectedOverlay, selectedOverlay.panel.isVisible else { return }
@@ -851,6 +929,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func activate(_ item: MenuItem) {
+        if let nativeController {
+            panel.orderOut(nil)
+            nativeController.activate(item)
+            return
+        }
         trace("activate \(item.id) busy=\(store.arranging)")
         guard !store.arranging else { return }
         menuOperationDiagnostics.begin(itemID: item.id)
@@ -1073,6 +1156,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    private func requestNativeMenuBarAccess() {
+        guard !store.arranging else { return }
+        let chooser = NSOpenPanel()
+        chooser.title = "메뉴바 설정 파일 허용"
+        chooser.message = "선택한 앱의 메뉴바 표시만 바꾸고 복구하기 위해 이 설정 파일 하나를 사용합니다. 전체 디스크 접근 권한은 요청하지 않습니다."
+        chooser.prompt = "이 파일 허용"
+        chooser.canChooseDirectories = false
+        chooser.canChooseFiles = true
+        chooser.allowsMultipleSelection = false
+        chooser.showsHiddenFiles = true
+        chooser.directoryURL = MenuBarVisibilityAccess.expectedURL.deletingLastPathComponent()
+        chooser.nameFieldStringValue = MenuBarVisibilityAccess.expectedURL.lastPathComponent
+        guard chooser.runModal() == .OK, let url = chooser.url else { return }
+        do {
+            try MenuBarVisibilityAccess.saveSelection(url)
+            store.message = ""
+            startInitialScan()
+        } catch {
+            store.message = "메뉴바 설정 파일을 허용하지 못했습니다. \(error.localizedDescription)"
+        }
+    }
+
     @objc func openSettings() {
         if settingsWindow == nil {
             let controller = NSHostingController(rootView: SettingsView(
@@ -1082,10 +1187,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 close: { [weak self] in
                     guard let self else { return }
                     if self.store.layoutEditing { self.endLayoutEditing() }
+                    self.settingsNeedsPresentation = false
                     self.settingsWindow?.orderOut(nil)
+                    self.updateAnchorTimer()
                 },
-                cancel: { [weak self] in self?.menuTask?.cancel() },
-                refold: { [weak self] in self?.retryCollapse() }
+                cancel: { [weak self] in self?.cancelCurrentOperation() },
+                refold: { [weak self] in self?.retryCollapse() },
+                requestMenuBarAccess: { [weak self] in self?.requestNativeMenuBarAccess() }
             ))
             // Size to the current content, including editing/permission/error
             // messages, instead of centering it inside a fixed 340pt canvas.
@@ -1100,6 +1208,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         settingsFollowsFolder = true
         settingsNeedsPresentation = true
+        updateAnchorTimer()
         presentSettingsIfReady()
     }
 
@@ -1123,7 +1232,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
               let window = settingsWindow else { return false }
         let anchor: NSRect
         let targetScreen: NSScreen?
-        if store.collapsed {
+        if store.collapsed && !usesNativeVisibility {
             let selectedOverlay = lastFolderAnchor.flatMap { folderOverlays[$0.displayID] }
                 ?? folderOverlays.values.first(where: { $0.panel.isVisible })
             guard let selectedOverlay, selectedOverlay.panel.isVisible else { return false }
@@ -1150,6 +1259,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard !store.arranging else { store.message = "진행 중인 메뉴 대기를 먼저 취소해 주세요."; return }
         startupTask?.cancel()
         panel.orderOut(nil)
+        if let nativeController { nativeController.beginEditing(); return }
         expand()
         store.layoutEditing = true
         store.message = "폴더 왼쪽은 폴더 안, 오른쪽은 항상 표시입니다. 앱은 아이콘을 대신 이동하지 않습니다."
@@ -1163,7 +1273,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         store.refresh { [weak self] in
             guard let self else { return }
-            self.store.captureFolderItems(leftOf: folderX)
+            guard self.store.captureFolderItems(leftOf: folderX) else { return }
             self.borrowedAnchors.removeAll()
             self.store.layoutEditing = false
             if self.store.folderIDs.isEmpty {
@@ -1185,6 +1295,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func collapse() {
         guard !store.collapsed, !store.layoutEditing, !store.folderIDs.isEmpty else { return }
+        if let nativeController { nativeController.collapse(); return }
         guard let anchor = folder.button?.window?.frame,
               anchor.width >= 20, anchor.width <= 80,
               anchor.height >= 18, anchor.height <= 50 else {
@@ -1271,6 +1382,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func showFolderOverlay() {
+        if usesNativeVisibility { hideFolderOverlays(); return }
         guard store.collapsed, let anchor = expandedFolderFrame else {
             hideFolderOverlays()
             return
@@ -1380,6 +1492,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         if notification.object as? NSWindow === settingsWindow {
             settingsNeedsPresentation = false
+            if usesNativeVisibility { stopAnchorTimer() }
             if store.layoutEditing { endLayoutEditing() }
         }
     }
@@ -1389,6 +1502,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if notification.object as? NSWindow === settingsWindow, !positioningSettings {
             settingsFollowsFolder = false
         }
+    }
+
+    private func cancelCurrentOperation() {
+        if let nativeController { nativeController.cancel() }
+        else { menuTask?.cancel() }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let nativeController else { return .terminateNow }
+        guard !terminationRequested else { return .terminateLater }
+        terminationRequested = true
+        startupTask?.cancel()
+        Task { @MainActor [weak self] in
+            do {
+                try await nativeController.restoreForQuit()
+                sender.reply(toApplicationShouldTerminate: true)
+            } catch {
+                self?.terminationRequested = false
+                self?.store.message = "종료 전 아이콘 복구에 실패했습니다. \(error.localizedDescription)"
+                self?.openSettings()
+                sender.reply(toApplicationShouldTerminate: false)
+            }
+        }
+        return .terminateLater
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -1403,7 +1540,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             NotificationCenter.default.removeObserver(applicationScreenObserver)
             self.applicationScreenObserver = nil
         }
-        expand()
+        if !usesNativeVisibility { expand() }
         hideFolderOverlays()
         if let outsideMonitor { NSEvent.removeMonitor(outsideMonitor) }
         menuTask?.cancel()
@@ -1412,7 +1549,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 }
 
-if CommandLine.arguments.contains("--scan-diagnose") {
+if let index = CommandLine.arguments.firstIndex(of: "--visibility-watchdog"),
+   CommandLine.arguments.count == index + 4,
+   let pid = Int32(CommandLine.arguments[index + 1]) {
+    MenuBarVisibilitySession.watchParent(pid: pid, owner: CommandLine.arguments[index + 2],
+                                         journal: URL(fileURLWithPath: CommandLine.arguments[index + 3]))
+} else if CommandLine.arguments.contains("--scan-diagnose") {
     print("Accessibility: \(AXIsProcessTrusted() ? "granted" : "required")")
     for runningApp in NSWorkspace.shared.runningApplications where runningApp.processIdentifier != ProcessInfo.processInfo.processIdentifier {
         let root = AXUIElementCreateApplication(runningApp.processIdentifier)

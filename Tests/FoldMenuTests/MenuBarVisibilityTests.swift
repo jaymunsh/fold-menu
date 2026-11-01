@@ -1,0 +1,144 @@
+import Foundation
+
+@main
+enum MenuBarVisibilityTests {
+    static func domain(_ rows: [Any]) throws -> Data {
+        try PropertyListSerialization.data(fromPropertyList: [
+            "trackedApplications": PropertyListSerialization.data(fromPropertyList: rows, format: .binary, options: 0),
+            "unrelated": ["keep": 42]
+        ], format: .binary, options: 0)
+    }
+    static func row(_ id: String, _ allowed: Bool) -> [Any] {
+        [["bundle": ["_0": id]], ["isAllowed": allowed, "other": "preserve"]]
+    }
+    static func main() async throws {
+        let original = try domain(row("chosen", true) + row("other", false) + [["path": "/unknown"], ["untouched": true]])
+        let updated = try MenuBarVisibilityPreferences.updating(original, changes: ["chosen": false])
+        let states = try MenuBarVisibilityPreferences.states(updated)
+        precondition(states["chosen"] == false)
+        precondition(states["other"] == false)
+        let before = try PropertyListSerialization.propertyList(from: original, format: nil) as! NSDictionary
+        let after = try PropertyListSerialization.propertyList(from: updated, format: nil) as! NSDictionary
+        precondition((before["unrelated"] as! NSDictionary) == (after["unrelated"] as! NSDictionary))
+        let restored = try MenuBarVisibilityPreferences.updating(updated, changes: ["chosen": true])
+        let restoredDomain = try PropertyListSerialization.propertyList(from: restored, format: nil) as! NSDictionary
+        let restoredRows = try PropertyListSerialization.propertyList(from: restoredDomain["trackedApplications"] as! Data, format: nil) as! NSArray
+        let beforeRows = try PropertyListSerialization.propertyList(from: before["trackedApplications"] as! Data, format: nil) as! NSArray
+        precondition(restoredRows == beforeRows)
+        do {
+            _ = try MenuBarVisibilityPreferences.updating(original, changes: ["unknown": false])
+            preconditionFailure("An unknown target must not be created or silently ignored")
+        } catch MenuBarVisibilityPreferences.Failure.missingTarget { }
+        do {
+            _ = try MenuBarVisibilityPreferences.updating(try domain(row("chosen", true) + row("chosen", false)), changes: ["chosen": false])
+            preconditionFailure("Ambiguous duplicate targets must be rejected")
+        } catch MenuBarVisibilityPreferences.Failure.invalidFormat { }
+        do {
+            _ = try MenuBarVisibilityPreferences.states(Data("invalid".utf8))
+            preconditionFailure("Malformed preferences must fail closed")
+        } catch MenuBarVisibilityPreferences.Failure.invalidFormat { }
+        let docker = try domain([
+            ["bundle": ["_0": "com.docker.docker"]],
+            ["isAllowed": true, "menuItemLocations": [["bundle": ["_0": "com.electron.dockerdesktop"]]], "other": "preserve"]
+        ])
+        let dockerStates = try MenuBarVisibilityPreferences.states(docker)
+        precondition(dockerStates["com.electron.dockerdesktop"] == true, "Resolve the visible helper through its owning settings row")
+        let dockerHidden = try MenuBarVisibilityPreferences.updating(docker, changes: ["com.electron.dockerdesktop": false])
+        let hiddenStates = try MenuBarVisibilityPreferences.states(dockerHidden)
+        precondition(hiddenStates["com.docker.docker"] == false && hiddenStates["com.electron.dockerdesktop"] == false)
+        let dockerRestored = try MenuBarVisibilityPreferences.updating(dockerHidden, changes: ["com.electron.dockerdesktop": true])
+        let recoveredStates = try MenuBarVisibilityPreferences.states(dockerRestored)
+        precondition(recoveredStates["com.docker.docker"] == true)
+        do {
+            _ = try MenuBarVisibilityPreferences.updating(docker, changes: ["com.electron.dockerdesktop": false, "com.docker.docker": true])
+            preconditionFailure("Conflicting requests for one switch must be rejected")
+        } catch MenuBarVisibilityPreferences.Failure.invalidFormat { }
+        print("PASS: native visibility preference edits preserve unrelated settings and reject ambiguity")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let journal = directory.appendingPathComponent("session.json")
+        final class Memory { var data: Data; var writes = 0; var reads = 0; var ignoreWrites = false; init(_ data: Data) { self.data = data } }
+        let memory = Memory(original)
+        let driver = MenuBarVisibilityDriver(read: { memory.reads += 1; return memory.data }, write: { data in
+            precondition(FileManager.default.fileExists(atPath: journal.path), "Persist originals before the first preference mutation")
+            if !memory.ignoreWrites { memory.data = data }; memory.writes += 1
+        })
+        let session = MenuBarVisibilitySession(journalURL: journal, driver: driver, startRecovery: { _, _, _ in })
+        try await session.hide(["chosen"])
+        var current = try MenuBarVisibilityPreferences.states(memory.data)
+        precondition(current["chosen"] == false && current["other"] == false)
+        let foldedWrites = memory.writes
+        let foldedReads = memory.reads
+        let savedJournal = try Data(contentsOf: journal)
+        try await session.hide(["chosen"])
+        precondition(memory.writes == foldedWrites, "Already hidden settings must not be written again")
+        precondition(memory.reads - foldedReads == 1, "An unchanged hide needs one fresh read")
+        let unchangedJournal = try Data(contentsOf: journal)
+        precondition(unchangedJournal == savedJournal, "No-op hiding must preserve recovery ownership")
+        let repairReads = memory.reads
+        try await session.hide(["chosen"], forceWrite: true)
+        precondition(memory.writes == foldedWrites + 1, "Visible-state recovery must reapply even equal settings")
+        precondition(memory.reads - repairReads == 2, "Forced recovery still verifies the write")
+        try await session.reveal("chosen")
+        let revealWrites = memory.writes
+        try await session.reveal("chosen")
+        precondition(memory.writes == revealWrites + 1, "Explicit opening must notify MenuBarAgent even if preferences already allow it")
+        current = try MenuBarVisibilityPreferences.states(memory.data)
+        precondition(current["chosen"] == true)
+        let rehideReads = memory.reads
+        try await session.hide(["chosen"])
+        precondition(memory.reads - rehideReads == 2, "Re-hide reads once before writing and once to confirm")
+        let externalEdit = try MenuBarVisibilityPreferences.updating(memory.data, changes: ["other": true])
+        memory.data = externalEdit
+        try await session.restore()
+        current = try MenuBarVisibilityPreferences.states(memory.data)
+        precondition(current["chosen"] == true && current["other"] == true, "Restore only owned switches; retain concurrent changes")
+        precondition(!FileManager.default.fileExists(atPath: journal.path))
+        let recoverySession = MenuBarVisibilitySession(journalURL: journal, driver: driver, startRecovery: { _, _, _ in })
+        try await recoverySession.hide(["chosen"])
+        let oldData = try Data(contentsOf: journal)
+        let oldRecord = try JSONDecoder().decode(MenuBarVisibilitySession.Record.self, from: oldData)
+        try MenuBarVisibilitySession.recover(journalURL: journal, driver: driver, expectedOwner: "wrong-owner")
+        current = try MenuBarVisibilityPreferences.states(memory.data)
+        precondition(current["chosen"] == false, "An old helper must not restore another session")
+        try MenuBarVisibilitySession.recover(journalURL: journal, driver: driver, expectedOwner: oldRecord.owner)
+        current = try MenuBarVisibilityPreferences.states(memory.data)
+        precondition(current["chosen"] == true)
+        memory.ignoreWrites = true
+        let blocked = MenuBarVisibilitySession(journalURL: journal, driver: driver, startRecovery: { _, _, _ in })
+        do {
+            try await blocked.hide(["chosen"])
+            preconditionFailure("An ignored system write must not count as hiding")
+        } catch MenuBarVisibilitySession.Failure.notApplied { }
+        precondition(FileManager.default.fileExists(atPath: journal.path), "Keep the journal until recovery is confirmed")
+        memory.ignoreWrites = false
+        let beforeRestoreWrites = memory.writes
+        try await blocked.restore()
+        precondition(memory.writes == beforeRestoreWrites + 1, "Restoration must notify MenuBarAgent even when preferences already match")
+        precondition(!FileManager.default.fileExists(atPath: journal.path))
+        let aliasMemory = Memory(docker)
+        let aliasJournal = directory.appendingPathComponent("alias.json")
+        let aliasDriver = MenuBarVisibilityDriver(read: { aliasMemory.data }, write: { aliasMemory.data = $0 })
+        let aliasSession = MenuBarVisibilitySession(journalURL: aliasJournal, driver: aliasDriver, startRecovery: { _, _, _ in })
+        try await aliasSession.hide(["com.electron.dockerdesktop"])
+        let aliasHidden = try MenuBarVisibilityPreferences.states(aliasMemory.data)
+        precondition(aliasHidden["com.docker.docker"] == false)
+        try await aliasSession.restore()
+        let aliasRestored = try MenuBarVisibilityPreferences.states(aliasMemory.data)
+        precondition(aliasRestored["com.docker.docker"] == true && !FileManager.default.fileExists(atPath: aliasJournal.path))
+        do {
+            try await aliasSession.hide(["unknown"])
+            preconditionFailure("Missing settings must not be mislabeled as already disabled")
+        } catch MenuBarVisibilityPreferences.Failure.missingTarget { }
+        let shared = try domain([
+            ["bundle": ["_0": "owner"]],
+            ["isAllowed": true, "menuItemLocations": [["bundle": ["_0": "helper.one"]], ["bundle": ["_0": "helper.two"]]]]
+        ])
+        do {
+            _ = try MenuBarVisibilityPreferences.updating(shared, changes: ["helper.one": false])
+            preconditionFailure("Do not hide an unselected helper sharing the same switch")
+        } catch MenuBarVisibilityPreferences.Failure.missingTarget { }
+        print("PASS: native visibility journals before mutation, verifies writes, restores owned settings, and isolates recovery owners")
+    }
+}

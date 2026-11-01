@@ -21,5 +21,6 @@ enum SelectionTests {
         AnchoredWindowPlacementTests.run()
         FolderAnchorTrackingTests.run()
         FoldRecoveryTests.run()
+        NativeVisibilityPolicyTests.run()
     }
 }
