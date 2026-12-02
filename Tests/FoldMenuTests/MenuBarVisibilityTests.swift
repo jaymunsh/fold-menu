@@ -171,6 +171,47 @@ enum MenuBarVisibilityTests {
         precondition(stillFolded["chosen"] == false, "Re-granting access while folded must not unfold")
         precondition(FileManager.default.fileExists(atPath: retryJournal.path))
         try await retrySession.restore()
+        let owners = try MenuBarVisibilityPreferences.rowOwners(docker)
+        precondition(owners["com.electron.dockerdesktop"] == "com.docker.docker"
+                     && owners["com.docker.docker"] == "com.docker.docker")
+        func makeSession(_ memory: Memory, _ name: String) -> (MenuBarVisibilitySession, URL) {
+            let url = directory.appendingPathComponent(name)
+            let driver = MenuBarVisibilityDriver(read: { memory.data }, write: { memory.data = $0; memory.writes += 1 })
+            return (MenuBarVisibilitySession(journalURL: url, driver: driver, startRecovery: { _, _, _ in }), url)
+        }
+        // A row vanished while hidden, and the user changed another app's switch.
+        let goneMemory = Memory(try domain(row("kept", true) + row("gone", true) + row("other", false)))
+        let (goneSession, goneJournal) = makeSession(goneMemory, "gone.json")
+        try await goneSession.hide(["kept", "gone"])
+        goneMemory.data = try domain(row("kept", false) + row("other", true))
+        let skipped = try await goneSession.restore()
+        let goneStates = try MenuBarVisibilityPreferences.states(goneMemory.data)
+        precondition(skipped == ["gone"], "Report the row that no longer exists")
+        precondition(goneStates["kept"] == true && goneStates["other"] == true, "Restore what remains; keep concurrent edits")
+        precondition(!FileManager.default.fileExists(atPath: goneJournal.path), "A vanished row must not block later folds")
+        // Only the helper link vanished; the owning row is still hidden.
+        let linkMemory = Memory(docker)
+        let (linkSession, linkJournal) = makeSession(linkMemory, "link.json")
+        try await linkSession.hide(["com.electron.dockerdesktop"])
+        linkMemory.data = try domain(row("com.docker.docker", false))
+        let linkSkipped = try await linkSession.restore()
+        let linkStates = try MenuBarVisibilityPreferences.states(linkMemory.data)
+        precondition(linkSkipped.isEmpty)
+        precondition(linkStates["com.docker.docker"] == true, "Restore the recorded owning row when the helper link is gone")
+        precondition(!FileManager.default.fileExists(atPath: linkJournal.path))
+        // Every row vanished: no write, journal cleared.
+        let emptyMemory = Memory(try domain(row("only", true)))
+        let (emptySession, emptyJournal) = makeSession(emptyMemory, "empty.json")
+        try await emptySession.hide(["only"])
+        emptyMemory.data = try domain(row("unrelated", true))
+        let writesBefore = emptyMemory.writes
+        let emptySkipped = try await emptySession.restore()
+        precondition(emptySkipped == ["only"] && emptyMemory.writes == writesBefore)
+        precondition(!FileManager.default.fileExists(atPath: emptyJournal.path))
+        // A 0.2.0 journal has no rowOwners.
+        let legacy = try JSONDecoder().decode(MenuBarVisibilitySession.Record.self,
+                                              from: Data(#"{"owner":"x","pid":1,"originals":{"chosen":true}}"#.utf8))
+        precondition(legacy.rowOwners == nil && legacy.originals == ["chosen": true])
         print("PASS: native visibility journals before mutation, verifies writes, restores owned settings, and isolates recovery owners")
     }
 }

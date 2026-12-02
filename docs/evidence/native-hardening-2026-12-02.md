@@ -38,3 +38,23 @@ constant, and `isInMenuBarStrip` reusing `activeDisplayBounds()`.
 19 PASS lines; signed release build passed with the same warnings as before.
 Live: 4 bundles hidden on launch, Tailscale (popup 11554) opened, closed with Escape
 and hid again; normal quit restored all 4 and removed the journal.
+
+## Partial recovery when a settings row or helper link disappears
+
+The journal now records each hidden bundle's owning settings row (`rowOwners`).
+Restoration reads the latest settings once and restores each journaled switch
+directly, through its recorded owning row if only the helper link vanished, or
+skips it if neither exists. The journal is then removed and the user is told how
+many items to re-enable in System Settings. Unreadable settings still fail and keep
+the journal. A 0.2.0 journal without `rowOwners` decodes and restores as before.
+
+Unit tests (19 PASS lines): vanished row skipped while the remaining switch and a
+concurrent user edit are kept; Docker restored through `com.docker.docker` after its
+helper link vanished; all rows vanished → no write, journal removed; legacy journal
+decodes. Restoration still reads settings twice (one read is now shared with the write).
+
+Live (single display): the new journal recorded
+`com.electron.dockerdesktop → com.docker.docker` and identity owners for the other
+three. HoldImg (popup 11577) opened, closed and hid again; lifecycle script 7 PASS;
+normal quit restored all 4 and removed the journal. The OS removing a row while
+hidden was not reproduced; that path is covered by unit tests only.

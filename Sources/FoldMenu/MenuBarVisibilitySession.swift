@@ -52,6 +52,8 @@ actor MenuBarVisibilitySession {
         let owner: String
         let pid: Int32
         let originals: [String: Bool]
+        // Owning settings row per bundle at hide time (absent in 0.2.0 journals).
+        var rowOwners: [String: String]? = nil
     }
     enum Failure: LocalizedError {
         case noAccess, activeSession, notManaged, alreadyDisabled, notApplied
@@ -90,10 +92,13 @@ actor MenuBarVisibilitySession {
             if let existing = record, existing.owner != owner { throw Failure.activeSession }
             if let existing = record, Set(existing.originals.keys) != bundles { throw Failure.notManaged }
             if record == nil {
-                let current = try MenuBarVisibilityPreferences.states(driver.read())
+                let latest = try driver.read()
+                let current = try MenuBarVisibilityPreferences.states(latest)
                 guard bundles.allSatisfy({ current[$0] != nil }) else { throw MenuBarVisibilityPreferences.Failure.missingTarget }
                 guard bundles.allSatisfy({ current[$0] == true }) else { throw Failure.alreadyDisabled }
-                record = Record(owner: owner, pid: getpid(), originals: Dictionary(uniqueKeysWithValues: bundles.map { ($0, true) }))
+                let rows = try MenuBarVisibilityPreferences.rowOwners(latest)
+                record = Record(owner: owner, pid: getpid(), originals: Dictionary(uniqueKeysWithValues: bundles.map { ($0, true) }),
+                                rowOwners: rows.filter { bundles.contains($0.key) })
                 try JSONEncoder().encode(record!).write(to: journalURL, options: .atomic)
             }
             if !watcherStarted {
@@ -113,33 +118,51 @@ actor MenuBarVisibilitySession {
         }
     }
 
-    func restore() throws {
+    /// Returns bundles whose settings row no longer exists and was skipped.
+    @discardableResult
+    func restore() throws -> [String] {
         try Self.recover(journalURL: journalURL, driver: driver, expectedOwner: owner)
     }
 
     /// Startup recovery may claim an old journal only after its process exited.
-    func recoverPreviousSession() throws {
+    @discardableResult
+    func recoverPreviousSession() throws -> [String] {
         try Self.locked(journalURL) {
-            guard let record = try Self.load(journalURL), record.owner != owner else { return }
+            guard let record = try Self.load(journalURL), record.owner != owner else { return [] }
             guard record.pid != getpid(), kill(record.pid, 0) != 0, errno == ESRCH else { throw Failure.activeSession }
-            try Self.restore(record, at: journalURL, driver: driver)
+            return try Self.restore(record, at: journalURL, driver: driver)
         }
     }
 
-    static func recover(journalURL: URL, driver: MenuBarVisibilityDriver = .system, expectedOwner: String) throws {
+    @discardableResult
+    static func recover(journalURL: URL, driver: MenuBarVisibilityDriver = .system, expectedOwner: String) throws -> [String] {
         try locked(journalURL) {
-            guard let record = try load(journalURL), record.owner == expectedOwner else { return }
-            try restore(record, at: journalURL, driver: driver)
+            guard let record = try load(journalURL), record.owner == expectedOwner else { return [] }
+            return try restore(record, at: journalURL, driver: driver)
         }
     }
 
-    private static func restore(_ record: Record, at url: URL, driver: MenuBarVisibilityDriver) throws {
-        try apply(record.originals, driver: driver, forceWrite: true)
+    /// Restores every journaled switch that still exists, through its recorded
+    /// owning row when a helper link vanished. A vanished row has no switch to
+    /// restore; keeping the journal for it would block every later fold.
+    private static func restore(_ record: Record, at url: URL, driver: MenuBarVisibilityDriver) throws -> [String] {
+        let latest = try driver.read()
+        let current = try MenuBarVisibilityPreferences.states(latest)
+        var changes: [String: Bool] = [:]
+        var skipped: [String] = []
+        for (id, value) in record.originals {
+            if current[id] != nil { changes[id] = value }
+            else if let row = record.rowOwners?[id], current[row] != nil { changes[row] = value }
+            else { skipped.append(id) }
+        }
+        if !changes.isEmpty { try apply(changes, driver: driver, forceWrite: true, latest: latest) }
         try FileManager.default.removeItem(at: url)
+        return skipped.sorted()
     }
 
-    private static func apply(_ changes: [String: Bool], driver: MenuBarVisibilityDriver, forceWrite: Bool = false) throws {
-        let latest = try driver.read()
+    private static func apply(_ changes: [String: Bool], driver: MenuBarVisibilityDriver, forceWrite: Bool = false,
+                              latest prefetched: Data? = nil) throws {
+        let latest = try prefetched ?? driver.read()
         let current = try MenuBarVisibilityPreferences.states(latest)
         // A fresh read is enough to confirm a no-op. Recovery may still need a
         // write to notify MenuBarAgent when its visible state disagrees.

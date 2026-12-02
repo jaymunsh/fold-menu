@@ -199,8 +199,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let nativeController else { startInitialScan(); return }
         Task { @MainActor [weak self] in
             do {
-                try await nativeController.recoverBeforeStartup()
+                let notice = try await nativeController.recoverBeforeStartup()
                 self?.startInitialScan()
+                // A successful fold clears store.message; keep this one visible.
+                if !notice.isEmpty {
+                    self?.store.message = notice
+                    self?.openSettings()
+                }
             } catch {
                 self?.store.message = error.localizedDescription
                 self?.openSettings()

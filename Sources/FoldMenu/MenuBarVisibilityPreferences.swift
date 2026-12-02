@@ -37,15 +37,25 @@ enum MenuBarVisibilityPreferences {
     }
 
     static func states(_ data: Data) throws -> [String: Bool] {
+        try switches(data).mapValues(\.allowed)
+    }
+
+    /// Each identifier (helper aliases included) → the bundle ID of the row
+    /// that owns its switch. Recovery uses it when a helper link disappears.
+    static func rowOwners(_ data: Data) throws -> [String: String] {
+        try switches(data).mapValues(\.row)
+    }
+
+    private static func switches(_ data: Data) throws -> [String: (allowed: Bool, row: String)] {
         let (_, rows) = try decode(data)
-        var result: [String: Bool] = [:]
+        var result: [String: (allowed: Bool, row: String)] = [:]
         for offset in stride(from: 0, to: rows.count, by: 2) {
-            guard identifier(rows[offset]) != nil else { continue }
+            guard let row = identifier(rows[offset]) else { continue }
             guard let entry = rows[offset + 1] as? [String: Any],
                   let allowed = entry["isAllowed"] as? Bool else { throw Failure.invalidFormat }
             for id in identifiers(rows[offset], entry: entry) {
                 guard result[id] == nil else { throw Failure.invalidFormat }
-                result[id] = allowed
+                result[id] = (allowed, row)
             }
         }
         return result

@@ -14,6 +14,8 @@ final class NativeMenuBarController {
     private var expectedOthers: [pid_t: Int] = [:]
     private var expectedOwnSlots = 0
     private var managedBundles: Set<String> = []
+    // A startup-recovery notice survives the first fold, which resets messages.
+    private var carriedNotice = ""
 
     init(store: MenuStore, folder: NSStatusItem, showError: @escaping () -> Void) {
         self.store = store
@@ -21,7 +23,27 @@ final class NativeMenuBarController {
         self.showError = showError
     }
 
-    func recoverBeforeStartup() async throws { try await session.recoverPreviousSession() }
+    /// Returns a notice for the user when some journaled rows no longer exist.
+    func recoverBeforeStartup() async throws -> String {
+        carriedNotice = Self.skippedNotice(try await session.recoverPreviousSession().count)
+        return carriedNotice
+    }
+
+    private static func skippedNotice(_ count: Int) -> String {
+        count == 0 ? "" : "시스템 설정에서 찾지 못한 항목 \(count)개는 복구하지 못했습니다. 보이지 않으면 시스템 설정 → 메뉴바에서 켜 주세요."
+    }
+
+    /// Restores this session's switches. Skipped rows can never reappear, so
+    /// they leave the managed set before any visibility check.
+    private func restoreSession() async throws -> String {
+        let skipped = try await session.restore()
+        managedBundles.subtract(skipped)
+        return Self.skippedNotice(skipped.count)
+    }
+
+    private static func joined(_ message: String, _ notice: String) -> String {
+        [message, notice].filter { !$0.isEmpty }.joined(separator: " ")
+    }
     func cancel() { task?.cancel() }
 
     private func bundle(_ item: MenuItem) throws -> String {
@@ -76,7 +98,8 @@ final class NativeMenuBarController {
                     try await self.session.hide(bundles)
                     try await self.waitUntilHidden()
                     self.store.collapsed = true
-                    self.store.message = ""
+                    self.store.message = self.carriedNotice
+                    self.carriedNotice = ""
                     trace("native visibility folded bundles=\(bundles.sorted()) length=\(self.folder.length)")
                 } catch {
                     await self.failOpen(error)
@@ -121,9 +144,9 @@ final class NativeMenuBarController {
 
     private func failOpen(_ error: Error) async {
         do {
-            try await session.restore()
+            let notice = try await restoreSession()
             store.collapsed = false
-            store.message = error is CancellationError ? "작업을 취소하고 항목을 펼쳤습니다." : error.localizedDescription
+            store.message = Self.joined(error is CancellationError ? "작업을 취소하고 항목을 펼쳤습니다." : error.localizedDescription, notice)
         } catch {
             store.message = "항목 복구를 마치지 못했습니다. \(error.localizedDescription)"
         }
@@ -216,7 +239,7 @@ final class NativeMenuBarController {
         task = Task { [weak self] in
             guard let self else { return }
             do {
-                try await self.session.restore()
+                let notice = try await self.restoreSession()
                 self.store.collapsed = false
                 var visible = false
                 for _ in 0..<40 {
@@ -226,7 +249,7 @@ final class NativeMenuBarController {
                 }
                 guard visible else { throw PlacementError("메뉴바 항목이 다시 나타나는 것을 확인하지 못했습니다.") }
                 self.store.layoutEditing = editing
-                self.store.message = editing ? "⌘ 키를 누른 채 폴더 왼쪽으로 옮긴 뒤 편집을 완료하세요." : ""
+                self.store.message = Self.joined(editing ? "⌘ 키를 누른 채 폴더 왼쪽으로 옮긴 뒤 편집을 완료하세요." : "", notice)
                 self.finish()
                 self.store.refresh()
             } catch {
@@ -269,7 +292,8 @@ final class NativeMenuBarController {
         let pending = task
         pending?.cancel()
         await pending?.value
-        try await session.restore()
+        let notice = try await restoreSession()
+        if !notice.isEmpty { trace(notice) }
         store.collapsed = false
     }
 }
