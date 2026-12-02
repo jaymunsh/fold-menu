@@ -98,8 +98,8 @@ the macOS 27 menu path records `native.revealed`, `native.resolved`,
 saves the same bounded failure report as the macOS 26 path. The five-second
 health check traces the MenuBarAgent snapshot time.
 
-Conditions: one built-in display, 4 managed bundles folded, on battery state not
-controlled. 15 runs = Docker Desktop, donts3p, Tailscale × 5, driven by
+Conditions: one built-in display, 4 managed bundles folded; power source not
+recorded. 15 runs = Docker Desktop, donts3p, Tailscale × 5, driven by
 `scripts/verify-native-visibility.swift` (real popup, Escape). All 15 passed.
 
 | Interval | Median | Min–max |
@@ -125,3 +125,10 @@ the five-second check stays. 3 × `defaults` ≈ 21 ms is below both 30% of `L_o
 optimization code was changed. The largest visible intervals are the ~205 ms before
 the press is requested and the ~0.9 s MenuBarAgent takes to remove the icon after
 the menu closes; neither was investigated in this work.
+
+## Final regression
+
+19 PASS lines, signed release build, `git diff --check` clean. Live: 4 bundles hidden
+on launch; donts3p and HoldImg opened, closed and hid again; lifecycle 7 PASS; still
+hidden after 60 s idle; normal quit restored all 4 and removed the journal; saved
+selection unchanged (the same 6 IDs as the baseline).

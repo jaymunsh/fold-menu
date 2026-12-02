@@ -1,6 +1,6 @@
 # Fold Menu: 설계·구현·문제 해결 기록
 
-기록 기준: 2026-10-01. 이 문서는 초기 요구부터 현재 구현까지의 **의사결정과 기술적 이유**를 한곳에서 읽기 위한 요약이다. 실행별 좌표·창 번호·로그와 검증 범위는 [검증 기록](verification.md)과 [멀티모니터 실측](evidence/multi-monitor-2026-09-23.md)에 남긴다. 여기서 “구현”은 코드에 존재한다는 뜻이고, “실기 확인”은 명시된 OS·장치·앱에서 관찰했다는 뜻이다. 둘을 혼동하지 않는다.
+기록 기준: 2026-10-01, 2026-12-02 일부 갱신(진행 순서 표, 4절 파일 표, 7절 2번). 이 문서는 초기 요구부터 현재 구현까지의 **의사결정과 기술적 이유**를 한곳에서 읽기 위한 요약이다. 실행별 좌표·창 번호·로그와 검증 범위는 [검증 기록](verification.md)과 [멀티모니터 실측](evidence/multi-monitor-2026-09-23.md)에 남긴다. 여기서 “구현”은 코드에 존재한다는 뜻이고, “실기 확인”은 명시된 OS·장치·앱에서 관찰했다는 뜻이다. 둘을 혼동하지 않는다.
 
 동작·화면 실측은 주로 9월 22~24일 기록이며, 9월 25일 확인한 미해결 사항과 9월 26일의 브랜드 자산·GitHub 공개 작업을 함께 정리했다. 9월 28일 갱신은 블로그 참고용 문서 보완이다. 앱 동작을 수정하거나 잠금·절전·macOS 27 실기 검증을 새로 완료한 작업이 아니다.
 
@@ -35,6 +35,8 @@
 | 2026-09-26 | 앱·GitHub 대표 이미지 제작, 공개 저장소와 개발자 직접 빌드 방식 정리, 민트 계열 시안을 무채색으로 변경 |
 | 2026-09-28 | 최신 공개·브랜딩 기록 및 블로그용 근거·표현 기준 보완. 동작 검증 범위는 확대하지 않음 |
 | 2026-10-01 | 이동 확인 회차 내 조회 공유, 검색용 아이콘 인덱스·중복 변경 발행 축소, 설정 간소화, 제한된 로컬 실패 진단 추가. 전후 유휴 CPU·메모리 실측과 편집·접기 회귀, 메뉴 반복 검사 성공·간헐 실패를 함께 기록 |
+| 2026-10-27 ~ 11-01 | macOS 27: 시스템의 앱별 메뉴바 표시 설정으로 숨기는 별도 경로, 복구 기록과 종료 감시 프로세스, 0.2.0 프리릴리스. 상세는 [0.2.0 릴리스 기록](releases/v0.2.0.md) |
+| 2026-12-02 | macOS 27.2.1 재검증, 권한 부여 후 복구 재시도·설정 행 소실 시 부분 복구·접을 수 없는 항목 건너뛰기, `main.swift` 분리, CI, 메뉴 경로 실측. 상세는 [검증 기록](evidence/native-hardening-2026-12-02.md) |
 
 ## 2. 설계가 바뀐 이유
 
@@ -84,8 +86,9 @@
 
 | 책임 | 주요 파일 | 동작 |
 | --- | --- | --- |
-| 앱·UI·상태 조정 | [`main.swift`](../Sources/FoldMenu/main.swift) | 단일 `NSStatusItem`, SwiftUI 폴더·설정, 편집/접기, 화면별 오버레이, 주기적 검색, 복구 연결 |
-| 항목 검색 | `main.swift`의 `MenuStore`, [`MenuElement.swift`](../Sources/FoldMenu/MenuElement.swift), [`MenuIconIndex.swift`](../Sources/FoldMenu/MenuIconIndex.swift) | 실행 중 앱의 AX 자식·좌표를 새로 읽고, 검색 회차 안에서 아이콘만 ID로 재사용 |
+| 앱·UI·상태 조정 | [`AppDelegate.swift`](../Sources/FoldMenu/AppDelegate.swift), [`FolderViews.swift`](../Sources/FoldMenu/FolderViews.swift), [`MenuBarEnvironment.swift`](../Sources/FoldMenu/MenuBarEnvironment.swift), [`main.swift`](../Sources/FoldMenu/main.swift) | 단일 `NSStatusItem`, SwiftUI 폴더·설정, 편집/접기, 화면별 오버레이, 주기적 검색, 복구 연결. OS 분기 상수와 공용 헬퍼, 명령줄 진입점 |
+| macOS 27 숨김 | [`NativeMenuBarController.swift`](../Sources/FoldMenu/NativeMenuBarController.swift), [`MenuBarVisibilitySession.swift`](../Sources/FoldMenu/MenuBarVisibilitySession.swift), [`MenuBarVisibilityPreferences.swift`](../Sources/FoldMenu/MenuBarVisibilityPreferences.swift), [`NativeVisibilityPolicy.swift`](../Sources/FoldMenu/NativeVisibilityPolicy.swift), [`HostedMenuSnapshot.swift`](../Sources/FoldMenu/HostedMenuSnapshot.swift) | 앱별 표시 스위치 변경·복구 기록, 항목별 접기 가능 판정, MenuBarAgent 접근성 표본 |
+| 항목 검색 | [`MenuStore.swift`](../Sources/FoldMenu/MenuStore.swift)의 `MenuStore`, [`MenuElement.swift`](../Sources/FoldMenu/MenuElement.swift), [`MenuIconIndex.swift`](../Sources/FoldMenu/MenuIconIndex.swift) | 실행 중 앱의 AX 자식·좌표를 새로 읽고, 검색 회차 안에서 아이콘만 ID로 재사용 |
 | 실제 상태창 조회·이동 | [`MenuTransport.swift`](../Sources/FoldMenu/MenuTransport.swift), [`MenuWindowSnapshot.swift`](../Sources/FoldMenu/MenuWindowSnapshot.swift), [`MenuEventDelivery.swift`](../Sources/FoldMenu/MenuEventDelivery.swift) | 확인 회차별 WindowServer 목록으로 PID·창 ID·프레임 조회, 제한된 `⌘` 입력 전달, 이동 결과 검증 |
 | 메뉴 세션 | [`MenuSession.swift`](../Sources/FoldMenu/MenuSession.swift), [`NativeMenuPress.swift`](../Sources/FoldMenu/NativeMenuPress.swift) | 가능하면 `AXPress`, 불가능하면 좌표 클릭; 실제 팝업 출현·종료 관찰 |
 | 실패 진단 | [`MenuOperationDiagnostics.swift`](../Sources/FoldMenu/MenuOperationDiagnostics.swift) | 메뉴 사용 단계·경과 시간을 제한된 메모리에 기록하고, 실패 때만 개인정보를 제외한 로컬 파일 하나로 저장 |
@@ -161,7 +164,7 @@ AppKit이 보고하는 상태 항목 프레임은 접힌 직후 예전 38pt 폭�
 ## 7. 남은 제약과 다음 검증 과제
 
 1. **보조 모니터 원본 메뉴 위치/포커스:** 보조 화면 폴더는 표시되지만 그 화면을 키보드 포커스 화면으로 만들지 않는다. 원본 상태 항목을 클릭한 화면으로 안전하게 임시 이동할 수 있는지, 테스트 항목으로 먼저 검증해야 한다. 현재 코드를 단순 색상 변경만 해서는 사용자 기대를 충족하지 못한다.
-2. **macOS 27 호환성:** 핵심 재배치는 공개된 “다른 앱의 상태 항목을 폴더로 옮기는 API”가 아니라 WindowServer 상태창과 비공개 이벤트 필드에 의존한다. macOS 업데이트마다 실제 메뉴 열림·복귀·잠금 복귀를 확인해야 한다. `CGWindowListCreateImage`는 macOS 14부터 deprecated 경고가 있으며 ScreenCaptureKit 전환도 별도 검토 대상이다.
+2. **macOS 업데이트 대응:** macOS 27 경로는 0.2.0에서 구현했고 27.2와 27.2.1에서 실기 확인했다([검증 기록](evidence/native-hardening-2026-12-02.md)). 시스템 설정 형식과 MenuBarAgent 접근성 구조에 의존하므로 OS 업데이트마다 재검증이 필요하다. 아래는 macOS 26 경로의 설명이다. 핵심 재배치는 공개된 “다른 앱의 상태 항목을 폴더로 옮기는 API”가 아니라 WindowServer 상태창과 비공개 이벤트 필드에 의존한다. macOS 업데이트마다 실제 메뉴 열림·복귀·잠금 복귀를 확인해야 한다. `CGWindowListCreateImage`는 macOS 14부터 deprecated 경고가 있으며 ScreenCaptureKit 전환도 별도 검토 대상이다.
 3. **앱별 차이:** AX 메뉴바 자식을 노출하지 않는 앱은 목록에 나타나지 않을 수 있다. 일부 앱은 팝업 대신 자체 창을 열고, 상태 아이콘이 동적으로 추가·제거되며, 메뉴 사용 중 앱이 종료될 수도 있다. 모든 앱에 동일한 클릭/복귀를 보장하지 않는다.
 4. **시각적 정확도:** 접힌 동안 상태 그림을 실시간 스트리밍하지 않는다. 배지·측정값의 즉시 동기화가 필요하면 별도의 캡처/갱신 설계가 필요하다.
 5. **권한과 배포:** 공개 저장소에서 개발자가 직접 빌드하는 방식만 제공한다. 로컬 개발 서명으로 재빌드 신원 문제를 줄였지만 Developer ID 배포 서명·공증·자동 업데이트·권한 재승인 경험은 별도 설계/검증 대상이다. 설치용 앱 ZIP과 GitHub Release는 사용자 결정에 따라 제공하지 않는다.

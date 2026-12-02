@@ -1,12 +1,13 @@
-Latest repair: [2026-11-01 helper-owned menu item settings](evidence/native-helper-ownership-2026-11-01.md).
-
-Optimization follow-up: [2026-10-28 idle timer and preference operations](evidence/native-overhead-2026-10-28.md).
-
-Current follow-up: [2026-10-28 lifecycle regression and repair](evidence/native-lifecycle-2026-10-28.md). The previous one-session success did not establish lifecycle stability.
-
 # 검증 기록
 
-최종 문서 갱신: 2026-10-27. 동작 실측 환경: macOS 26.6.2 (25G83) 및 macOS 27.2 (26B123), Apple silicon. 현재 macOS 27 구현의 최종 검증은 [네이티브 표시 설정 검증](evidence/native-visibility-2026-10-27.md)을 참고하세요. 뒤의 폭 예약·오버플로 실험은 대체된 이전 구현의 기록입니다.
+최신 기록 (최근 순):
+
+- [2026-12-02 macOS 27.2.1 재검증·복구 보완·메뉴 경로 실측](evidence/native-hardening-2026-12-02.md)
+- [2026-11-01 helper 소유 메뉴 항목 설정](evidence/native-helper-ownership-2026-11-01.md)
+- [2026-10-28 유휴 타이머와 설정 조회](evidence/native-overhead-2026-10-28.md)
+- [2026-10-28 수명 주기 회귀와 수정](evidence/native-lifecycle-2026-10-28.md). 이전의 단일 세션 성공은 수명 주기 안정성을 입증하지 않았다.
+
+최종 문서 갱신: 2026-12-02. 동작 실측 환경: macOS 26.6.2 (25G83) 및 macOS 27.2 (26B123), Apple silicon. 현재 macOS 27 구현의 최종 검증은 [네이티브 표시 설정 검증](evidence/native-visibility-2026-10-27.md)을 참고하세요. 뒤의 폭 예약·오버플로 실험은 대체된 이전 구현의 기록입니다.
 
 각 날짜의 실기 확인 범위는 해당 절과 위의 최종 검증 문서에 한정된다. 빌드 대상의 최소 OS 버전이나 정책 단위 검사 통과는 다른 macOS 버전에서의 동작 확인을 뜻하지 않는다. 현재는 완전 검증된 정식 배포본이 아니라 개발자 직접 빌드용 프로토타입이다.
 
