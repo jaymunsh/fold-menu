@@ -197,4 +197,42 @@ final class MenuStore: ObservableObject {
         UserDefaults.standard.synchronize()
         message = "새 메뉴바 항목 \(added.count)개를 폴더에 추가했습니다."
     }
+
+    struct AppChoice: Identifiable {
+        let id: String
+        let name: String
+        let icon: NSImage
+        let selected: Bool
+        let detail: String?
+    }
+
+    /// macOS 27 settings rows: scanned menu-bar apps plus selected apps that
+    /// are not running, selected first.
+    var appChoices: [AppChoice] {
+        func bundle(_ id: String) -> String { String(id[..<(id.lastIndex(of: ":") ?? id.endIndex)]) }
+        func running(_ id: String) -> Bool { !NSRunningApplication.runningApplications(withBundleIdentifier: bundle(id)).isEmpty }
+        func detail(_ id: String) -> String? { running(id) ? skippedReasons[id] : "실행 중 아님" }
+        // System extras (Control Center, Spotlight) have no per-app switch; item
+        // titles can be live values (a port count), so prefer the app's name.
+        var rows = items.filter { folderIDs.contains($0.id) || !bundle($0.id).hasPrefix("com.apple.") }.map { item in
+            AppChoice(id: item.id,
+                      name: NSRunningApplication.runningApplications(withBundleIdentifier: bundle(item.id)).first?.localizedName ?? item.name,
+                      icon: item.icon, selected: folderIDs.contains(item.id), detail: detail(item.id))
+        }
+        for id in folderIDs where !items.contains(where: { $0.id == id }) {
+            let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle(id))
+            rows.append(AppChoice(id: id,
+                                  name: url.map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") } ?? bundle(id),
+                                  icon: url.map { NSWorkspace.shared.icon(forFile: $0.path) } ?? NSImage(systemSymbolName: "app", accessibilityDescription: nil)!,
+                                  selected: true, detail: detail(id)))
+        }
+        return rows.sorted { ($0.selected ? 0 : 1, $0.name.localizedLowercase) < ($1.selected ? 0 : 1, $1.name.localizedLowercase) }
+    }
+
+    func setSelected(_ id: String, _ selected: Bool) {
+        if selected { folderIDs.insert(id) } else { folderIDs.remove(id) }
+        UserDefaults.standard.set(Array(folderIDs), forKey: "folderIDs.v2")
+        UserDefaults.standard.set(true, forKey: "layout.v2.completed")
+    }
+
 }

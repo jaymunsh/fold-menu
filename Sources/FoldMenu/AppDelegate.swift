@@ -558,8 +558,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func showContextMenu(from button: NSButton?) {
         let menu = NSMenu()
+        // macOS 27 edits the folder as a list in settings.
         let edit = NSMenuItem(title: store.layoutEditing ? "편집 완료하고 접기" : "폴더 항목 편집",
-                              action: store.layoutEditing ? #selector(finishEditingMenu) : #selector(beginEditingMenu),
+                              action: usesNativeVisibility ? #selector(openSettings)
+                                  : store.layoutEditing ? #selector(finishEditingMenu) : #selector(beginEditingMenu),
                               keyEquivalent: "")
         edit.target = self
         menu.addItem(edit)
@@ -874,7 +876,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 },
                 cancel: { [weak self] in self?.cancelCurrentOperation() },
                 refold: { [weak self] in self?.retryCollapse() },
-                requestMenuBarAccess: { [weak self] in self?.requestNativeMenuBarAccess() }
+                requestMenuBarAccess: { [weak self] in self?.requestNativeMenuBarAccess() },
+                toggleSelection: { [weak self] id, selected in
+                    guard let self else { return }
+                    self.store.setSelected(id, selected)
+                    let bundle = String(id[..<(id.lastIndex(of: ":") ?? id.endIndex)])
+                    self.nativeController?.selectionChanged(unblocking: selected ? [bundle] : [])
+                }
             ))
             // Size to the current content, including editing/permission/error
             // messages, instead of centering it inside a fixed 340pt canvas.
@@ -887,6 +895,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             window.delegate = self
             settingsWindow = window
         }
+        // macOS 27 lists menu-bar apps; rescan so newly launched ones appear.
+        if usesNativeVisibility, !store.arranging { store.refresh() }
         settingsFollowsFolder = true
         settingsNeedsPresentation = true
         updateAnchorTimer()
