@@ -184,3 +184,10 @@ got its own settings row; Orca's existing row still lists the old helper.
 
 Unchanged: a failure to open one app's menu still restores every managed switch
 (0.2.0 fail-open design).
+
+Follow-up the same day: Orca's polluted row was repaired by hand (settings backed up
+first) to list `{bundle: com.stablyai.orca}`, like other apps' rows. MenuBarAgent kept
+using the old location until it was restarted (`killall MenuBarAgent`, with the user's
+approval). After that Orca folded, and its menu opened from the panel and hid again.
+Claude, Codex and Docker Desktop were found not running during this check; no crash
+report or Fold Menu action explains their exit.
