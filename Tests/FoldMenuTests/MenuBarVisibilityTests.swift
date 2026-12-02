@@ -247,7 +247,16 @@ enum MenuBarVisibilityTests {
              "menuItemLocations": [["adhocBinary": ["_0": ["relative": "file:///private/tmp/helper"]]]]]
         ])
         let adhocStates = try MenuBarVisibilityPreferences.states(adhoc)
-        precondition(adhocStates["orca"] == nil && adhocStates["ok"] == true, "An ad-hoc-only row is not the owner's switch")
+        precondition(adhocStates["orca"] == nil && adhocStates["ok"] == true, "A bare helper binary's row is not the owner's switch")
+        // Locally built, ad-hoc signed apps (PortManager, Fold Menu) list their own
+        // executable inside the .app bundle; that row IS the owner's switch.
+        let adhocApp = try domain([
+            ["bundle": ["_0": "pm"]],
+            ["isAllowed": true, "location": ["bundle": ["_0": "pm"]],
+             "menuItemLocations": [["adhocBinary": ["_0": ["relative": "file:///Users/me/PortManager.app/Contents/MacOS/PortManager"]]]]]
+        ])
+        let adhocAppStates = try MenuBarVisibilityPreferences.states(adhocApp)
+        precondition(adhocAppStates["pm"] == true, "An ad-hoc signed app bundle owns its switch")
         let adhocMemory = Memory(adhoc)
         let (adhocSession, _) = makeSession(adhocMemory, "adhoc.json")
         let adhocManaged = try await adhocSession.hide(["orca", "ok"])

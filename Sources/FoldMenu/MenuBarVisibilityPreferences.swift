@@ -30,14 +30,21 @@ enum MenuBarVisibilityPreferences {
     // macOS; never infer ownership from a bundle prefix or application name.
     private static func identifiers(_ key: Any, entry: [String: Any]) -> Set<String> {
         guard let owner = identifier(key) else { return [] }
-        // A switch whose listed items are all non-bundle (e.g. an ad-hoc binary
-        // run from this app's terminal) controls those items, not the owner's.
+        // A switch whose listed items are all bare executables outside any app
+        // bundle (e.g. a helper run from this app's terminal) controls those
+        // items, not the owner's. Ad-hoc signed apps list their own executable
+        // inside their .app bundle, and that row remains the owner's switch.
         if let locations = entry["menuItemLocations"] as? [Any], !locations.isEmpty,
-           locations.allSatisfy({ identifier($0) == nil }) { return [] }
+           locations.allSatisfy({ identifier($0) == nil && !isAppBundleExecutable($0) }) { return [] }
         var ids: Set<String> = [owner]
         if let locations = entry["menuItemLocations"] as? [Any], locations.count == 1,
            let helper = identifier(locations[0]) { ids.insert(helper) }
         return ids
+    }
+
+    private static func isAppBundleExecutable(_ location: Any) -> Bool {
+        let adhoc = ((location as? [String: Any])?["adhocBinary"] as? [String: Any])?["_0"] as? [String: Any]
+        return (adhoc?["relative"] as? String)?.contains(".app/Contents/MacOS/") == true
     }
 
     static func states(_ data: Data) throws -> [String: Bool] {
