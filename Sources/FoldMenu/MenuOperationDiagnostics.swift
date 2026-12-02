@@ -20,6 +20,8 @@ final class MenuOperationDiagnostics {
     private var startedAt: TimeInterval?
     private var itemID = ""
     private var events: [Event] = []
+    /// Called for every stage of a started operation (used for --trace timing).
+    var onRecord: ((_ stage: String, _ elapsed: TimeInterval) -> Void)?
 
     init(capacity: Int = 32, now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.capacity = min(64, max(1, capacity))
@@ -36,9 +38,10 @@ final class MenuOperationDiagnostics {
 
     func record(_ stage: String, detail: String = "") {
         guard let startedAt else { return }
-        events.append(Event(stage: Self.bounded(stage, bytes: 64),
-                            elapsed: max(0, now() - startedAt),
+        let elapsed = max(0, now() - startedAt)
+        events.append(Event(stage: Self.bounded(stage, bytes: 64), elapsed: elapsed,
                             detail: Self.bounded(detail, bytes: 512)))
+        onRecord?(stage, elapsed)
         if events.count > capacity { events.removeFirst(events.count - capacity) }
     }
 

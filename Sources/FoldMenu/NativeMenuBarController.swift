@@ -176,19 +176,25 @@ final class NativeMenuBarController {
         captureCurrentBaseline(baseline)
         store.arranging = true
         store.activity = "\(item.name) 여는 중…"
+        menuOperationDiagnostics.begin(itemID: item.id)
         task = Task { [weak self] in
             guard let self else { return }
-            defer { self.finish() }
+            defer { self.finish(); menuOperationDiagnostics.finish() }
             do {
                 let owner = try self.bundle(item)
                 try await self.session.reveal(owner)
+                menuOperationDiagnostics.record("native.revealed")
                 let fresh = try await self.resolve(item, bundleID: owner)
+                menuOperationDiagnostics.record("native.resolved")
                 try await MenuSession.pressAndWait(fresh) { self.store.activity = "\(item.name) 메뉴 사용 중" }
                 try await self.session.hide(self.managedBundles)
+                menuOperationDiagnostics.record("native.rehidden")
                 try await self.waitUntilHidden()
+                menuOperationDiagnostics.record("native.verified")
                 self.store.message = ""
                 trace("native visibility menu returned \(item.id)")
             } catch {
+                if let failureFile = menuFailureFile { try? menuOperationDiagnostics.saveFailure(error, to: failureFile) }
                 await self.failOpen(error)
                 self.showError()
             }
@@ -275,7 +281,9 @@ final class NativeMenuBarController {
     /// scan hidden app AX trees or overwrite the cached folder with an empty list.
     func validate() {
         guard task == nil, store.collapsed, !store.arranging else { return }
+        let started = ProcessInfo.processInfo.systemUptime
         let sample = HostedMenuSnapshot.read()
+        trace("validate snapshot \(Int(((ProcessInfo.processInfo.systemUptime - started) * 1000).rounded()))ms")
         switch NativeVisibilityPolicy.maintenance(selectedPIDs: liveManagedPIDs, ownPID: getpid(), slots: sample?.slots) {
         case .wait, .keepHidden:
             return

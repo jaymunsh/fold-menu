@@ -89,3 +89,39 @@ probe may remain listed under System Settings → Menu Bar.
 Remaining limitation: a selected app that is running but absent from the scan,
 for example because it overflowed or the user turned its switch off, still stops
 the whole fold.
+
+## Measured macOS 27 menu path and idle cost
+
+Instrumentation: under `--trace` every diagnostics stage prints `stage <name> <ms>`;
+the macOS 27 menu path records `native.revealed`, `native.resolved`,
+`native.rehidden`, `native.verified` around the existing `menu.*` stages, and
+saves the same bounded failure report as the macOS 26 path. The five-second
+health check traces the MenuBarAgent snapshot time.
+
+Conditions: one built-in display, 4 managed bundles folded, on battery state not
+controlled. 15 runs = Docker Desktop, donts3p, Tailscale × 5, driven by
+`scripts/verify-native-visibility.swift` (real popup, Escape). All 15 passed.
+
+| Interval | Median | Min–max |
+| --- | --- | --- |
+| begin → revealed (settings write + verify) | 166 ms | 97–269 |
+| revealed → resolved (fresh AX element) | 24 ms | 6–38 |
+| resolved → press requested | 205 ms | 203–209 |
+| press → popup observed (200 ms polling) | 217 ms | 206–223 |
+| popup → dismissed (tool waits 600 ms, then Escape) | 1,075 ms | 1,044–1,291 |
+| dismissed → re-hide written | 224 ms | 163–289 |
+| re-hide written → hidden verified (2 consecutive samples) | 937 ms | 922–949 |
+
+- `L_open` (begin → resolved): 190 ms median.
+- `defaults export` of the Control Center domain: 6.9 ms median (10 runs, 6.5–8.0).
+  Three calls ≈ 21 ms.
+- Health-check snapshot: 9 ms median, 13 ms max (19 samples).
+- Idle CPU while folded: 0.213% mean over 30 two-second `top` samples (max 1.0%),
+  memory 21M.
+
+Decision (rules fixed in the plan before measuring): idle CPU is below 1.0%, so
+the five-second check stays. 3 × `defaults` ≈ 21 ms is below both 30% of `L_open`
+(57 ms) and 60 ms, so moving settings I/O in-process is not proposed. No
+optimization code was changed. The largest visible intervals are the ~205 ms before
+the press is requested and the ~0.9 s MenuBarAgent takes to remove the icon after
+the menu closes; neither was investigated in this work.

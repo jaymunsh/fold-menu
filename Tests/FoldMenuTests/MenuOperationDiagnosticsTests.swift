@@ -54,6 +54,16 @@ enum MenuOperationDiagnosticsTests {
         precondition(recovered["itemID"] as? String == "unidentified-item")
         precondition(!String(decoding: try! Data(contentsOf: file), as: UTF8.self).contains("PRIVATE_PATH"))
         precondition((recovered["events"] as! [[String: Any]]).last?["detail"] as? String == "cancelled")
+        var hookClock = 100.0
+        var seen: [(String, TimeInterval)] = []
+        let hooked = MenuOperationDiagnostics(now: { hookClock })
+        hooked.onRecord = { seen.append(($0, $1)) }
+        hooked.record("ignored")
+        hooked.begin(itemID: "a:0")
+        hookClock = 100.25
+        hooked.record("native.revealed")
+        precondition(seen.map(\.0) == ["begin", "native.revealed"], "Report only stages of a started operation")
+        precondition(seen[1].1 == 0.25)
         print("PASS: bounded operation diagnostics persist only failures, overwrite one file, and recover after I/O errors")
     }
 }

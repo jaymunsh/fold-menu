@@ -62,6 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        menuOperationDiagnostics.onRecord = { trace("stage \($0) \(Int(($1 * 1000).rounded()))ms") }
         NSApp.setActivationPolicy(.accessory)
         MenuBarVisibilityAccess.activateSavedBookmark()
         store.borrowedCount = borrowedAnchors.count
@@ -657,9 +658,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     }
                 }
                 trace("activation error \(error)")
-                let failureFile = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
-                    .appendingPathComponent("dev.leneu.foldmenu/last-menu-failure.json")
-                if let failureFile {
+                if let failureFile = menuFailureFile {
                     // Diagnostic I/O must never replace the original error or
                     // interfere with returning an extracted status item.
                     try? menuOperationDiagnostics.saveFailure(error, to: failureFile)

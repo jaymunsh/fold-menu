@@ -5,6 +5,8 @@ import CoreGraphics
 let usesNativeVisibility = ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27
 
 @MainActor let menuOperationDiagnostics = MenuOperationDiagnostics()
+let menuFailureFile = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+    .appendingPathComponent("dev.leneu.foldmenu/last-menu-failure.json")
 
 func trace(_ message: String) {
     guard CommandLine.arguments.contains("--trace") else { return }
