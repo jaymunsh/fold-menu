@@ -120,7 +120,7 @@ actor MenuBarVisibilitySession {
     /// Startup recovery may claim an old journal only after its process exited.
     func recoverPreviousSession() throws {
         try Self.locked(journalURL) {
-            guard let record = try Self.load(journalURL) else { return }
+            guard let record = try Self.load(journalURL), record.owner != owner else { return }
             guard record.pid != getpid(), kill(record.pid, 0) != 0, errno == ESRCH else { throw Failure.activeSession }
             try Self.restore(record, at: journalURL, driver: driver)
         }

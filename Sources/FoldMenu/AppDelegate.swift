@@ -112,17 +112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             trace("outside dismiss type=\(event.type.rawValue) point=\(point)")
             self.panel.orderOut(nil)
         }
-        if let nativeController {
-            Task { @MainActor [weak self] in
-                do {
-                    try await nativeController.recoverBeforeStartup()
-                    self?.startInitialScan()
-                } catch {
-                    self?.store.message = error.localizedDescription
-                    self?.openSettings()
-                }
-            }
-        } else { startInitialScan() }
+        recoverThenScan()
         discoveryTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, !self.store.arranging, !self.wakeRecoveryInProgress else { return }
@@ -199,6 +189,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 if !usesNativeVisibility { self.showFolderOverlay() }
                 if self.settingsNeedsPresentation { self.presentSettingsIfReady() }
                 else if self.settingsWindow?.isVisible == true { self.positionSettingsUnderFolder() }
+            }
+        }
+    }
+
+    /// A previous session's journal must be restored before the first scan,
+    /// both at launch and after the menu-bar settings file is granted.
+    private func recoverThenScan() {
+        guard let nativeController else { startInitialScan(); return }
+        Task { @MainActor [weak self] in
+            do {
+                try await nativeController.recoverBeforeStartup()
+                self?.startInitialScan()
+            } catch {
+                self?.store.message = error.localizedDescription
+                self?.openSettings()
             }
         }
     }
@@ -837,7 +842,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         do {
             try MenuBarVisibilityAccess.saveSelection(url)
             store.message = ""
-            startInitialScan()
+            recoverThenScan()
         } catch {
             store.message = "메뉴바 설정 파일을 허용하지 못했습니다. \(error.localizedDescription)"
         }

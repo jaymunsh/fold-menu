@@ -139,6 +139,38 @@ enum MenuBarVisibilityTests {
             _ = try MenuBarVisibilityPreferences.updating(shared, changes: ["helper.one": false])
             preconditionFailure("Do not hide an unselected helper sharing the same switch")
         } catch MenuBarVisibilityPreferences.Failure.missingTarget { }
+        // Denied recovery keeps the journal and succeeds in the same process once access is granted.
+        let exited = Process()
+        exited.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try exited.run(); exited.waitUntilExit()
+        final class Gate { var denied = true }
+        let gate = Gate()
+        let retryMemory = Memory(try MenuBarVisibilityPreferences.updating(original, changes: ["chosen": false]))
+        let retryJournal = directory.appendingPathComponent("retry.json")
+        let retryDriver = MenuBarVisibilityDriver(read: {
+            if gate.denied { throw MenuBarVisibilitySession.Failure.noAccess }
+            return retryMemory.data
+        }, write: { retryMemory.data = $0 })
+        try JSONEncoder().encode(MenuBarVisibilitySession.Record(owner: "previous", pid: exited.processIdentifier,
+                                                                 originals: ["chosen": true])).write(to: retryJournal)
+        let retrySession = MenuBarVisibilitySession(journalURL: retryJournal, driver: retryDriver, startRecovery: { _, _, _ in })
+        do {
+            try await retrySession.recoverPreviousSession()
+            preconditionFailure("Denied access must not count as recovered")
+        } catch MenuBarVisibilitySession.Failure.noAccess { }
+        precondition(FileManager.default.fileExists(atPath: retryJournal.path), "Keep the journal while access is denied")
+        gate.denied = false
+        try await retrySession.recoverPreviousSession()
+        let recovered = try MenuBarVisibilityPreferences.states(retryMemory.data)
+        precondition(recovered["chosen"] == true)
+        precondition(!FileManager.default.fileExists(atPath: retryJournal.path))
+        // Our own journal is not a "previous session"; re-granting access while folded leaves it alone.
+        try await retrySession.hide(["chosen"])
+        try await retrySession.recoverPreviousSession()
+        let stillFolded = try MenuBarVisibilityPreferences.states(retryMemory.data)
+        precondition(stillFolded["chosen"] == false, "Re-granting access while folded must not unfold")
+        precondition(FileManager.default.fileExists(atPath: retryJournal.path))
+        try await retrySession.restore()
         print("PASS: native visibility journals before mutation, verifies writes, restores owned settings, and isolates recovery owners")
     }
 }
