@@ -134,11 +134,8 @@ actor MenuBarVisibilitySession {
             let old = existing?.originals ?? [:]
             let added = bundles.subtracting(old.keys).filter { current[$0] == true }
             let final = Set(old.keys).intersection(bundles).union(added)
-            if old.isEmpty && final.isEmpty {
-                if bundles.isEmpty { return [] }
-                if bundles.allSatisfy({ current[$0] == nil }) { throw MenuBarVisibilityPreferences.Failure.missingTarget }
-                throw Failure.alreadyDisabled
-            }
+            // Nothing switchable yet: the caller blocks those apps; not an error.
+            if old.isEmpty && final.isEmpty { return [] }
             var record = existing ?? Record(owner: owner, pid: getpid(), originals: [:], rowOwners: [:])
             if !added.isEmpty {
                 let rows = try MenuBarVisibilityPreferences.rowOwners(latest)
@@ -154,7 +151,8 @@ actor MenuBarVisibilitySession {
             }
             try Task.checkCancellation()
             let removed = old.filter { !bundles.contains($0.key) }
-            var changes = Self.restoreChanges(removed, rowOwners: record.rowOwners, current: current).changes
+            var changes = Self.restoreChanges(removed, rowOwners: record.rowOwners,
+                                              current: try MenuBarVisibilityPreferences.states(latest, hideable: false)).changes
             for bundle in final where current[bundle] != nil { changes[bundle] = false }
             if !changes.isEmpty { try Self.apply(changes, driver: driver, latest: latest) }
             if final.isEmpty {
@@ -206,7 +204,7 @@ actor MenuBarVisibilitySession {
     private static func restore(_ record: Record, at url: URL, driver: MenuBarVisibilityDriver) throws -> [String] {
         let latest = try driver.read()
         let (changes, skipped) = restoreChanges(record.originals, rowOwners: record.rowOwners,
-                                                current: try MenuBarVisibilityPreferences.states(latest))
+                                                current: try MenuBarVisibilityPreferences.states(latest, hideable: false))
         if !changes.isEmpty { try apply(changes, driver: driver, forceWrite: true, latest: latest) }
         try FileManager.default.removeItem(at: url)
         return skipped
@@ -227,13 +225,13 @@ actor MenuBarVisibilitySession {
     private static func apply(_ changes: [String: Bool], driver: MenuBarVisibilityDriver, forceWrite: Bool = false,
                               latest prefetched: Data? = nil) throws {
         let latest = try prefetched ?? driver.read()
-        let current = try MenuBarVisibilityPreferences.states(latest)
+        let current = try MenuBarVisibilityPreferences.states(latest, hideable: false)
         // A fresh read is enough to confirm a no-op. Recovery may still need a
         // write to notify MenuBarAgent when its visible state disagrees.
         if !forceWrite, changes.allSatisfy({ current[$0.key] == $0.value }) { return }
         try driver.write(MenuBarVisibilityPreferences.updating(latest, changes: changes))
         for attempt in 0..<20 {
-            let actual = try MenuBarVisibilityPreferences.states(driver.read())
+            let actual = try MenuBarVisibilityPreferences.states(driver.read(), hideable: false)
             if changes.allSatisfy({ actual[$0.key] == $0.value }) { return }
             if attempt < 19 { Thread.sleep(forTimeInterval: 0.1) }
         }

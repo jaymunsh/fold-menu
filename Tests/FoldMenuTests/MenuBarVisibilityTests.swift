@@ -297,6 +297,26 @@ enum MenuBarVisibilityTests {
         let emptiedStates = try switches()
         precondition(emptied.isEmpty && emptiedStates["b"] == true && emptiedStates["ok"] == true && emptiedStates["off"] == false)
         precondition(!FileManager.default.fileExists(atPath: manageJournal.path), "An empty managed set ends the session")
+        // Nothing switchable to start with is not an error: no write, no journal.
+        let idleWrites = manageMemory.writes
+        let idle = try await manager.manage(["off", "missing"])
+        precondition(idle.isEmpty && manageMemory.writes == idleWrites && !FileManager.default.fileExists(atPath: manageJournal.path),
+                     "An app without a usable switch must not fail the fold")
+        // A held row rewritten to list only a bare executable must still be restored.
+        let heldMemory = Memory(try domain(row("orca", true)))
+        let (heldSession, heldJournal) = makeSession(heldMemory, "held.json")
+        try await heldSession.hide(["orca"])
+        heldMemory.data = try domain([
+            ["bundle": ["_0": "orca"]],
+            ["isAllowed": false, "menuItemLocations": [["adhocBinary": ["_0": ["relative": "file:///private/tmp/helper"]]]]]
+        ])
+        let heldSkipped = try await heldSession.restore()
+        let heldRows = try PropertyListSerialization.propertyList(
+            from: (try PropertyListSerialization.propertyList(from: heldMemory.data, format: nil) as! [String: Any])["trackedApplications"] as! Data,
+            format: nil) as! [Any]
+        precondition(heldSkipped.isEmpty && (heldRows[1] as! [String: Any])["isAllowed"] as? Bool == true,
+                     "Recovery restores a switch we changed even if its row became unhideable")
+        precondition(!FileManager.default.fileExists(atPath: heldJournal.path))
         let other = MenuBarVisibilitySession(journalURL: manageJournal, driver: manageDriver, startRecovery: { _, _, _ in })
         try await other.manage(["ok"])
         do {

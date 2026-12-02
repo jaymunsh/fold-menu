@@ -28,13 +28,15 @@ enum MenuBarVisibilityPreferences {
     // Some applications host their menu item in a helper bundle (Docker).
     // Only accept the explicit, unambiguous one-item association supplied by
     // macOS; never infer ownership from a bundle prefix or application name.
-    private static func identifiers(_ key: Any, entry: [String: Any]) -> Set<String> {
+    /// `hideable: false` returns every row's identifiers: what we once hid must
+    /// stay restorable even if macOS later rewrites the row's locations.
+    private static func identifiers(_ key: Any, entry: [String: Any], hideable: Bool = true) -> Set<String> {
         guard let owner = identifier(key) else { return [] }
         // A switch whose listed items are all bare executables outside any app
         // bundle (e.g. a helper run from this app's terminal) controls those
         // items, not the owner's. Ad-hoc signed apps list their own executable
         // inside their .app bundle, and that row remains the owner's switch.
-        if let locations = entry["menuItemLocations"] as? [Any], !locations.isEmpty,
+        if hideable, let locations = entry["menuItemLocations"] as? [Any], !locations.isEmpty,
            locations.allSatisfy({ identifier($0) == nil && !isAppBundleExecutable($0) }) { return [] }
         var ids: Set<String> = [owner]
         if let locations = entry["menuItemLocations"] as? [Any], locations.count == 1,
@@ -47,8 +49,8 @@ enum MenuBarVisibilityPreferences {
         return (adhoc?["relative"] as? String)?.contains(".app/Contents/MacOS/") == true
     }
 
-    static func states(_ data: Data) throws -> [String: Bool] {
-        try switches(data).mapValues(\.allowed)
+    static func states(_ data: Data, hideable: Bool = true) throws -> [String: Bool] {
+        try switches(data, hideable: hideable).mapValues(\.allowed)
     }
 
     /// Each identifier (helper aliases included) → the bundle ID of the row
@@ -57,14 +59,14 @@ enum MenuBarVisibilityPreferences {
         try switches(data).mapValues(\.row)
     }
 
-    private static func switches(_ data: Data) throws -> [String: (allowed: Bool, row: String)] {
+    private static func switches(_ data: Data, hideable: Bool = true) throws -> [String: (allowed: Bool, row: String)] {
         let (_, rows) = try decode(data)
         var result: [String: (allowed: Bool, row: String)] = [:]
         for offset in stride(from: 0, to: rows.count, by: 2) {
             guard let row = identifier(rows[offset]) else { continue }
             guard let entry = rows[offset + 1] as? [String: Any],
                   let allowed = entry["isAllowed"] as? Bool else { throw Failure.invalidFormat }
-            for id in identifiers(rows[offset], entry: entry) {
+            for id in identifiers(rows[offset], entry: entry, hideable: hideable) {
                 guard result[id] == nil else { throw Failure.invalidFormat }
                 result[id] = (allowed, row)
             }
@@ -73,12 +75,12 @@ enum MenuBarVisibilityPreferences {
     }
 
     static func updating(_ data: Data, changes: [String: Bool]) throws -> Data {
-        let available = try states(data)
+        let available = try states(data, hideable: false)
         guard changes.keys.allSatisfy({ available[$0] != nil }) else { throw Failure.missingTarget }
         var (outer, rows) = try decode(data)
         for offset in stride(from: 0, to: rows.count, by: 2) {
             guard var entry = rows[offset + 1] as? [String: Any] else { continue }
-            let requested = Set(identifiers(rows[offset], entry: entry).compactMap { changes[$0] })
+            let requested = Set(identifiers(rows[offset], entry: entry, hideable: false).compactMap { changes[$0] })
             guard requested.count <= 1 else { throw Failure.invalidFormat }
             guard let allowed = requested.first else { continue }
             entry["isAllowed"] = allowed
