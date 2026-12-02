@@ -8,12 +8,12 @@ macOS 메뉴바 항목을 한 폴더에서 펼쳐 쓰는 네이티브 프로토�
 
 ## 개발자 설치
 
-macOS 14 이상과 Xcode Command Line Tools가 필요합니다. [GitHub Releases](https://github.com/jaymunsh/fold-menu/releases)에서 버전별 변경 기록과 소스 스냅샷을 제공합니다. 설치용 앱 ZIP은 제공하지 않으며, 저장소를 복제해 직접 빌드합니다. 현재 버전은 macOS 27 대응을 포함한 **0.2.0 프리릴리스**입니다.
+macOS 14 이상과 Xcode Command Line Tools가 필요합니다. [GitHub Releases](https://github.com/jaymunsh/fold-menu/releases)에서 버전별 변경 기록과 소스 스냅샷을 제공합니다. 설치용 앱 ZIP은 제공하지 않으며, 저장소를 복제해 직접 빌드합니다. 현재 버전은 macOS 27 대응을 포함한 **0.2.1 프리릴리스**입니다.
 
 ```sh
 git clone https://github.com/jaymunsh/fold-menu.git
 cd fold-menu
-git checkout v0.2.0
+git checkout v0.2.1
 bash scripts/build.sh
 open "dist/Fold Menu.app"
 ```
@@ -50,7 +50,7 @@ open "dist/Fold Menu.app"
 
 ## 변경 기록
 
-버전별 수정 사항과 제한은 [CHANGELOG](CHANGELOG.md), macOS 27의 현재 구조와 검증 범위는 [0.2.0 릴리스 기록](docs/releases/v0.2.0.md)에 정리했습니다. Docker Desktop처럼 메뉴 아이콘의 프로세스와 시스템 설정의 앱 ID가 다른 경우도 macOS가 제공하는 연결 정보로 처리합니다.
+버전별 수정 사항과 제한은 [CHANGELOG](CHANGELOG.md), macOS 27의 구조와 검증 범위는 [0.2.0 릴리스 기록](docs/releases/v0.2.0.md)과 [0.2.1 릴리스 기록](docs/releases/v0.2.1.md)에 정리했습니다. Docker Desktop처럼 메뉴 아이콘의 프로세스와 시스템 설정의 앱 ID가 다른 경우도 macOS가 제공하는 연결 정보로 처리합니다.
 
 ## 검증
 
