@@ -201,7 +201,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         Task { @MainActor [weak self] in
             do {
                 let notice = try await nativeController.recoverBeforeStartup()
-                self?.startInitialScan()
+                // While folded the bar has no hidden items to discover; a rescan
+                // could drop apps that stop publishing AX extras when hidden.
+                if self?.store.collapsed == false { self?.startInitialScan() }
                 // A successful fold clears store.message; keep this one visible.
                 if !notice.isEmpty {
                     self?.store.message = notice

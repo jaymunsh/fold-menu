@@ -132,3 +132,24 @@ the menu closes; neither was investigated in this work.
 on launch; donts3p and HoldImg opened, closed and hid again; lifecycle 7 PASS; still
 hidden after 60 s idle; normal quit restored all 4 and removed the journal; saved
 selection unchanged (the same 6 IDs as the baseline).
+
+## Granting the settings file: retry and re-grant while folded
+
+Code: startup's "recover previous session, then scan" is one function, also called
+after the user grants the settings file. A session's own journal is not a previous
+session. After the final review, the follow-up scan is skipped while folded, because
+some apps stop publishing their accessibility items while hidden and a rescan could
+drop them from the folder.
+
+Live, with the user operating the file chooser:
+
+- Re-grant while folded: 4 bundles stayed hidden, the journal stayed, no second
+  startup scan ran, no error was shown, and Tailscale still opened from the panel and
+  hid again. The 4 hidden apps still appeared in an accessibility scan while folded
+  on this machine, so the dropped-item failure the guard prevents was not observed.
+- Denied recovery: watchdog and app were force-killed (journal kept, 4 hidden), the
+  bookmark was deleted and the app relaunched. Settings were still readable without
+  the bookmark on this Mac, so startup recovery succeeded at once and folding resumed
+  under a new journal owner. The denied-then-granted path was therefore **not
+  reproduced**; it is covered by the unit test only. The saved preferences, including
+  the bookmark, were restored from a backup afterwards.
