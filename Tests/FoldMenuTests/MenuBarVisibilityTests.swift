@@ -239,6 +239,20 @@ enum MenuBarVisibilityTests {
             preconditionFailure("Nothing foldable must fail")
         } catch MenuBarVisibilitySession.Failure.alreadyDisabled { }
         precondition(mixMemory.writes == noneWrites && !FileManager.default.fileExists(atPath: mixJournal.path))
+        // A row whose only menu-item location is an ad-hoc binary does not control the
+        // owner's own item (observed: Orca stayed visible and the whole fold failed).
+        let adhoc = try domain(row("ok", true) + [
+            ["bundle": ["_0": "orca"]],
+            ["isAllowed": true, "location": ["bundle": ["_0": "orca"]],
+             "menuItemLocations": [["adhocBinary": ["_0": ["relative": "file:///private/tmp/helper"]]]]]
+        ])
+        let adhocStates = try MenuBarVisibilityPreferences.states(adhoc)
+        precondition(adhocStates["orca"] == nil && adhocStates["ok"] == true, "An ad-hoc-only row is not the owner's switch")
+        let adhocMemory = Memory(adhoc)
+        let (adhocSession, _) = makeSession(adhocMemory, "adhoc.json")
+        let adhocManaged = try await adhocSession.hide(["orca", "ok"])
+        precondition(adhocManaged == ["ok"], "Skip the app whose switch does not control its item; fold the rest")
+        try await adhocSession.restore()
         print("PASS: native visibility journals before mutation, verifies writes, restores owned settings, and isolates recovery owners")
     }
 }

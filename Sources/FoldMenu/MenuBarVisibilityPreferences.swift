@@ -30,6 +30,10 @@ enum MenuBarVisibilityPreferences {
     // macOS; never infer ownership from a bundle prefix or application name.
     private static func identifiers(_ key: Any, entry: [String: Any]) -> Set<String> {
         guard let owner = identifier(key) else { return [] }
+        // A switch whose listed items are all non-bundle (e.g. an ad-hoc binary
+        // run from this app's terminal) controls those items, not the owner's.
+        if let locations = entry["menuItemLocations"] as? [Any], !locations.isEmpty,
+           locations.allSatisfy({ identifier($0) == nil }) { return [] }
         var ids: Set<String> = [owner]
         if let locations = entry["menuItemLocations"] as? [Any], locations.count == 1,
            let helper = identifier(locations[0]) { ids.insert(helper) }
