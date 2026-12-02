@@ -110,9 +110,11 @@ final class NativeMenuBarController {
         let started = ProcessInfo.processInfo.systemUptime
         guard let sample = HostedMenuSnapshot.read() else { return }
         trace("validate snapshot \(Int(((ProcessInfo.processInfo.systemUptime - started) * 1000).rounded()))ms")
+        let visible = appSamples(sample)
+        // Block by the PID that owns the slot; one bundle can have several processes.
+        let slotPIDs = Dictionary(visible.map { ($0.bundle, $0.pid) }, uniquingKeysWith: { first, _ in first })
         let plan = NativeVisibilityPolicy.plan(selected: selectedBundles, managed: managedBundles,
-                                               visible: appSamples(sample),
-                                               blocked: blocked.mapValues(\.pid))
+                                               visible: visible, blocked: blocked.mapValues(\.pid))
         var skipped = plan.skipped
         for (bundle, entry) in blocked where skipped[bundle] != nil { skipped[bundle] = entry.reason }
         guard !plan.add.isEmpty || !plan.remove.isEmpty else {
@@ -131,7 +133,7 @@ final class NativeMenuBarController {
                 let managed = try await self.session.manage(target)
                 self.managedBundles = managed
                 for bundle in target.subtracting(managed) {
-                    self.block(bundle, reason: NativeVisibilityPolicy.switchUnavailableReason, skipped: &skipped)
+                    self.block(bundle, pid: slotPIDs[bundle] ?? 0, reason: NativeVisibilityPolicy.switchUnavailableReason, skipped: &skipped)
                 }
                 self.selectedPIDs = self.liveManagedPIDs
                 self.expectedOwnSlots = sample.slots.filter { $0.pid == getpid() }.count
@@ -182,8 +184,7 @@ final class NativeMenuBarController {
         }
     }
 
-    private func block(_ bundle: String, reason: String, skipped: inout [String: String]) {
-        let pid = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first?.processIdentifier ?? 0
+    private func block(_ bundle: String, pid: pid_t, reason: String, skipped: inout [String: String]) {
         blocked[bundle] = (pid, reason)
         skipped[bundle] = reason
     }
@@ -257,16 +258,16 @@ final class NativeMenuBarController {
             throw CancellationError()
         } catch {
             guard let sample = HostedMenuSnapshot.read() else { throw error }
-            let stuck = NSWorkspace.shared.runningApplications.compactMap { app -> String? in
+            let stuck = NSWorkspace.shared.runningApplications.compactMap { app -> (bundle: String, pid: pid_t)? in
                 guard let bundle = app.bundleIdentifier, managedBundles.contains(bundle),
                       sample.slots.contains(where: { $0.pid == app.processIdentifier }) else { return nil }
-                return bundle
+                return (bundle, app.processIdentifier)
             }
             guard !stuck.isEmpty else { throw error }
-            for bundle in stuck { block(bundle, reason: NativeVisibilityPolicy.notAppliedReason, skipped: &skipped) }
-            managedBundles = try await session.manage(managedBundles.subtracting(stuck))
+            for app in stuck { block(app.bundle, pid: app.pid, reason: NativeVisibilityPolicy.notAppliedReason, skipped: &skipped) }
+            managedBundles = try await session.manage(managedBundles.subtracting(stuck.map(\.bundle)))
             captureCurrentBaseline(sample)
-            trace("native visibility released apps macOS did not hide: \(stuck.sorted())")
+            trace("native visibility released apps macOS did not hide: \(stuck.map(\.bundle).sorted())")
             try await waitUntilHidden()
         }
     }
@@ -331,7 +332,8 @@ final class NativeMenuBarController {
                 trace("native visibility menu returned \(item.id)")
             } catch {
                 if let failureFile = menuFailureFile { try? menuOperationDiagnostics.saveFailure(error, to: failureFile) }
-                await self.rehideAfterMenuFailure(error, item: item)
+                // A cancelled task cannot write settings; re-hide in a fresh one.
+                await Task { await self.rehideAfterMenuFailure(error, item: item) }.value
                 self.showError()
             }
         }
