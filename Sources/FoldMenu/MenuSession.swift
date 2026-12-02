@@ -2,12 +2,12 @@ import AppKit
 import ApplicationServices
 
 enum MenuSession {
-    static func windows(for pids: Set<pid_t>) -> Set<CGWindowID> {
+    static func windows(for pids: Set<pid_t>, allowOverlays: Bool = false) -> Set<CGWindowID> {
         let list = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
         return Set(list.compactMap { info in
             guard let pid = info[kCGWindowOwnerPID as String] as? NSNumber, pids.contains(pid.int32Value),
                   let layer = info[kCGWindowLayer as String] as? Int,
-                  MenuSessionPolicy.isPopupLayer(layer),
+                  MenuSessionPolicy.isPopupLayer(layer, allowOverlays: allowOverlays),
                   let number = info[kCGWindowNumber as String] as? NSNumber else { return nil }
             return number.uint32Value
         })
@@ -26,7 +26,7 @@ enum MenuSession {
         guard hosted || host?.visible == true else { throw PlacementError("메뉴를 열 아이콘 창을 찾지 못했어요.") }
         let agentPID = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MenuBarAgent").first?.processIdentifier
         let owners: Set<pid_t> = Set([ownerPID, host?.pid, hosted ? agentPID : nil].compactMap { $0 })
-        let baseline = windows(for: owners)
+        let baseline = windows(for: owners, allowOverlays: hosted)
         let wasFrontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier == ownerPID
         try Task.checkCancellation()
         switch NativeMenuPress.press(item.element) {
@@ -45,7 +45,7 @@ enum MenuSession {
         var tracker = MenuSessionPolicy()
         for attempt in 0..<225 {
             try await Task.sleep(for: .milliseconds(200))
-            let menus = windows(for: owners).subtracting(baseline)
+            let menus = windows(for: owners, allowOverlays: hosted).subtracting(baseline)
             let firstOpen = !tracker.appeared && !menus.isEmpty
             if tracker.observe(hasPopup: !menus.isEmpty) {
                 menuOperationDiagnostics.record("menu.dismissed")
