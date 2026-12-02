@@ -78,7 +78,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 12) {
             if usesNativeVisibility { nativeChoices } else { legacyEditing }
             if !store.trusted { Button("손쉬운 사용 허용") { store.requestAccessibility() } }
-            if usesNativeVisibility {
+            if usesNativeVisibility && needsMenuBarAccess {
                 Button("메뉴바 설정 파일 허용", action: requestMenuBarAccess)
             }
             if !CGPreflightScreenCaptureAccess() {
@@ -109,6 +109,26 @@ struct SettingsView: View {
     /// list. Checking an app hides it at once; unchecking shows it again.
     private var nativeChoices: some View {
         let choices = store.appChoices
+        let rows = VStack(alignment: .leading, spacing: 4) {
+            ForEach(choices) { choice in
+                Toggle(isOn: Binding(get: { choice.selected }, set: { toggleSelection(choice.id, $0) })) {
+                    HStack(spacing: 6) {
+                        Image(nsImage: choice.icon).resizable()
+                            .renderingMode(choice.icon.isTemplate ? .template : .original)
+                            .scaledToFit().frame(width: 16, height: 16)
+                        Text(choice.name).lineLimit(1)
+                        Spacer(minLength: 8)
+                        if let detail = choice.detail {
+                            Text(detail == "실행 중 아님" ? detail : "접을 수 없음")
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                }
+                .toggleStyle(.checkbox)
+                .help(choice.detail ?? "")
+                .accessibilityLabel(choice.name)
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("폴더에 넣을 앱").font(.headline)
@@ -116,34 +136,21 @@ struct SettingsView: View {
                 Text("\(choices.filter(\.selected).count)개 선택")
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
+            .help("체크하면 메뉴바에서 숨기고 폴더에 넣습니다.")
             if choices.isEmpty {
                 Text("메뉴바 앱을 찾는 중입니다…").font(.callout).foregroundStyle(.secondary)
+            } else if choices.count > 10 {
+                ScrollView { rows }.frame(height: 240)
             } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(choices) { choice in
-                            Toggle(isOn: Binding(get: { choice.selected }, set: { toggleSelection(choice.id, $0) })) {
-                                HStack(spacing: 8) {
-                                    Image(nsImage: choice.icon).resizable()
-                                        .renderingMode(choice.icon.isTemplate ? .template : .original)
-                                        .scaledToFit().frame(width: 18, height: 18)
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(choice.name).lineLimit(1)
-                                        if let detail = choice.detail {
-                                            Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                                        }
-                                    }
-                                }
-                            }
-                            .toggleStyle(.checkbox)
-                            .accessibilityLabel(choice.name)
-                        }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(height: min(CGFloat(choices.count) * 34, 272))
+                rows
             }
-            Text("체크하면 메뉴바에서 숨기고 폴더에 넣습니다.").font(.caption).foregroundStyle(.secondary)
         }
+    }
+
+    /// The file grant is only actionable before it exists or after access fails.
+    private var needsMenuBarAccess: Bool {
+        !MenuBarVisibilityAccess.hasSavedSelection
+            || store.message.contains(MenuBarVisibilitySession.Failure.noAccess.errorDescription ?? "\u{0}")
     }
 
     private var legacyEditing: some View {
