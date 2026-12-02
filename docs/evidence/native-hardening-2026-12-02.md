@@ -153,3 +153,34 @@ Live, with the user operating the file chooser:
   under a new journal owner. The denied-then-granted path was therefore **not
   reproduced**; it is covered by the unit test only. The saved preferences, including
   the bookmark, were restored from a backup afterwards.
+
+## Post-release report: selection with Orca, Claude and ChatGPT (Codex)
+
+User report after 0.2.1: folding did not work. The selection had been changed to
+7 items (Orca, Claude and Codex added). `native-visibility-failure.txt` recorded
+"macOS가 숨김 설정을 반영하지 않아 항목을 다시 펼쳤습니다." A traced relaunch
+sampled every second: 6 items disappeared, Orca stayed visible, and the fold
+failed open after the 4 s verification window.
+
+Cause 1: Orca's Control Center row listed a single `menuItemLocations` entry, the
+bare `foldmenu-lifecycle-…/helper` binary started by `verify-native-lifecycle.py`
+from a terminal running inside Orca. Turning Orca's switch off controls that
+location, not Orca's item. Rows of locally built ad-hoc signed apps (PortManager,
+Fold Menu, Codex Computer Use) also list only `adhocBinary` locations, but those
+point into their own `.app/Contents/MacOS/`. Fix: a row whose locations are all bare
+executables outside an app bundle is not the owner's switch, so the owner is skipped
+and the rest fold. Unit tests cover both shapes, and on the real settings Orca now
+has no switch while PortManager and Fold Menu keep theirs.
+
+Cause 2: Claude's status item opens a transient full-screen window at layer 1000,
+not a layer-101 menu. The macOS 27 menu wait now accepts new owner windows up to
+layer 1000 (screen-saver level); macOS 26 keeps the 1–101 rule. Codex's panel label
+is "ChatGPT" (its AX description); an earlier failed check used the wrong label.
+
+Live after both fixes: 6 folded with `skipped=["com.stablyai.orca:0"]`; Claude,
+ChatGPT and Docker Desktop each opened, closed and hid again; the rewritten lifecycle
+script passed 7 lines with 6 hidden. Its probe now runs as its own app bundle and
+got its own settings row; Orca's existing row still lists the old helper.
+
+Unchanged: a failure to open one app's menu still restores every managed switch
+(0.2.0 fail-open design).
