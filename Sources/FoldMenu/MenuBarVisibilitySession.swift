@@ -119,6 +119,55 @@ actor MenuBarVisibilitySession {
         }
     }
 
+    /// Moves the managed set to `bundles`. Added bundles must currently be on
+    /// and are journaled before their switch changes; removed bundles return to
+    /// their recorded value. The journal always covers every changed switch,
+    /// and an empty managed set ends the session.
+    @discardableResult
+    func manage(_ bundles: Set<String>) throws -> Set<String> {
+        try Task.checkCancellation()
+        return try Self.locked(journalURL) {
+            let existing = try Self.load(journalURL)
+            if let existing, existing.owner != owner { throw Failure.activeSession }
+            let latest = try driver.read()
+            let current = try MenuBarVisibilityPreferences.states(latest)
+            let old = existing?.originals ?? [:]
+            let added = bundles.subtracting(old.keys).filter { current[$0] == true }
+            let final = Set(old.keys).intersection(bundles).union(added)
+            if old.isEmpty && final.isEmpty {
+                if bundles.isEmpty { return [] }
+                if bundles.allSatisfy({ current[$0] == nil }) { throw MenuBarVisibilityPreferences.Failure.missingTarget }
+                throw Failure.alreadyDisabled
+            }
+            var record = existing ?? Record(owner: owner, pid: getpid(), originals: [:], rowOwners: [:])
+            if !added.isEmpty {
+                let rows = try MenuBarVisibilityPreferences.rowOwners(latest)
+                var originals = record.originals
+                var owners = record.rowOwners ?? [:]
+                for bundle in added { originals[bundle] = true; owners[bundle] = rows[bundle] }
+                record = Record(owner: owner, pid: getpid(), originals: originals, rowOwners: owners)
+                try JSONEncoder().encode(record).write(to: journalURL, options: .atomic)
+            }
+            if !watcherStarted, !final.isEmpty {
+                try startRecovery(getpid(), owner, journalURL)
+                watcherStarted = true
+            }
+            try Task.checkCancellation()
+            let removed = old.filter { !bundles.contains($0.key) }
+            var changes = Self.restoreChanges(removed, rowOwners: record.rowOwners, current: current).changes
+            for bundle in final where current[bundle] != nil { changes[bundle] = false }
+            if !changes.isEmpty { try Self.apply(changes, driver: driver, latest: latest) }
+            if final.isEmpty {
+                try FileManager.default.removeItem(at: journalURL)
+            } else if !removed.isEmpty {
+                let kept = Record(owner: owner, pid: getpid(), originals: record.originals.filter { final.contains($0.key) },
+                                  rowOwners: record.rowOwners?.filter { final.contains($0.key) })
+                try JSONEncoder().encode(kept).write(to: journalURL, options: .atomic)
+            }
+            return final
+        }
+    }
+
     func reveal(_ bundle: String) throws {
         try Task.checkCancellation()
         try Self.locked(journalURL) {
@@ -156,17 +205,23 @@ actor MenuBarVisibilitySession {
     /// restore; keeping the journal for it would block every later fold.
     private static func restore(_ record: Record, at url: URL, driver: MenuBarVisibilityDriver) throws -> [String] {
         let latest = try driver.read()
-        let current = try MenuBarVisibilityPreferences.states(latest)
-        var changes: [String: Bool] = [:]
-        var skipped: [String] = []
-        for (id, value) in record.originals {
-            if current[id] != nil { changes[id] = value }
-            else if let row = record.rowOwners?[id], current[row] != nil { changes[row] = value }
-            else { skipped.append(id) }
-        }
+        let (changes, skipped) = restoreChanges(record.originals, rowOwners: record.rowOwners,
+                                                current: try MenuBarVisibilityPreferences.states(latest))
         if !changes.isEmpty { try apply(changes, driver: driver, forceWrite: true, latest: latest) }
         try FileManager.default.removeItem(at: url)
-        return skipped.sorted()
+        return skipped
+    }
+
+    private static func restoreChanges(_ originals: [String: Bool], rowOwners: [String: String]?,
+                                       current: [String: Bool]) -> (changes: [String: Bool], skipped: [String]) {
+        var changes: [String: Bool] = [:]
+        var skipped: [String] = []
+        for (id, value) in originals {
+            if current[id] != nil { changes[id] = value }
+            else if let row = rowOwners?[id], current[row] != nil { changes[row] = value }
+            else { skipped.append(id) }
+        }
+        return (changes, skipped.sorted())
     }
 
     private static func apply(_ changes: [String: Bool], driver: MenuBarVisibilityDriver, forceWrite: Bool = false,

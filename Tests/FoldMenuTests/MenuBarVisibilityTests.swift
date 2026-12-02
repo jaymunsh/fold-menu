@@ -262,6 +262,48 @@ enum MenuBarVisibilityTests {
         let adhocManaged = try await adhocSession.hide(["orca", "ok"])
         precondition(adhocManaged == ["ok"], "Skip the app whose switch does not control its item; fold the rest")
         try await adhocSession.restore()
+        // manage(): change the managed set while folded.
+        let manageMemory = Memory(try domain(row("ok", true) + row("b", true) + row("off", false)))
+        let manageJournal = directory.appendingPathComponent("manage.json")
+        final class Expect { var journaledBeforeWrite: String? }
+        let expect = Expect()
+        let manageDriver = MenuBarVisibilityDriver(read: { manageMemory.data }, write: { data in
+            if let required = expect.journaledBeforeWrite {
+                let record = try JSONDecoder().decode(MenuBarVisibilitySession.Record.self, from: Data(contentsOf: manageJournal))
+                precondition(record.originals[required] == true, "Journal an added bundle before hiding it")
+            }
+            manageMemory.data = data; manageMemory.writes += 1
+        })
+        let manager = MenuBarVisibilitySession(journalURL: manageJournal, driver: manageDriver, startRecovery: { _, _, _ in })
+        func journalKeys() throws -> Set<String> {
+            Set(try JSONDecoder().decode(MenuBarVisibilitySession.Record.self, from: Data(contentsOf: manageJournal)).originals.keys)
+        }
+        func switches() throws -> [String: Bool] { try MenuBarVisibilityPreferences.states(manageMemory.data) }
+        let firstSet = try await manager.manage(["ok", "off"])
+        let firstKeys = try journalKeys()
+        precondition(firstSet == ["ok"] && firstKeys == ["ok"], "Start managing only switches that are on")
+        expect.journaledBeforeWrite = "b"
+        let grown = try await manager.manage(["ok", "b"])
+        expect.journaledBeforeWrite = nil
+        let grownStates = try switches()
+        let grownKeys = try journalKeys()
+        precondition(grown == ["ok", "b"] && grownStates["ok"] == false && grownStates["b"] == false && grownKeys == ["ok", "b"])
+        let shrunk = try await manager.manage(["b", "off"])
+        let shrunkStates = try switches()
+        precondition(shrunk == ["b"] && shrunkStates["ok"] == true && shrunkStates["b"] == false, "Removing a bundle restores only it")
+        let shrunkKeys = try journalKeys()
+        precondition(shrunkStates["off"] == false && shrunkKeys == ["b"], "Never enable a user-disabled switch")
+        let emptied = try await manager.manage([])
+        let emptiedStates = try switches()
+        precondition(emptied.isEmpty && emptiedStates["b"] == true && emptiedStates["ok"] == true && emptiedStates["off"] == false)
+        precondition(!FileManager.default.fileExists(atPath: manageJournal.path), "An empty managed set ends the session")
+        let other = MenuBarVisibilitySession(journalURL: manageJournal, driver: manageDriver, startRecovery: { _, _, _ in })
+        try await other.manage(["ok"])
+        do {
+            try await manager.manage(["ok", "b"])
+            preconditionFailure("Another session's journal must not be changed")
+        } catch MenuBarVisibilitySession.Failure.activeSession { }
+        try await other.restore()
         print("PASS: native visibility journals before mutation, verifies writes, restores owned settings, and isolates recovery owners")
     }
 }
