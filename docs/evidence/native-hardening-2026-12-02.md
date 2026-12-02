@@ -26,3 +26,15 @@ local development signing identity. One built-in display, Apple silicon.
 
 The 27.2 behavior recorded in 0.2.0 is unchanged on 27.2.1 for this scope. Sleep,
 lock and display reconnection were not exercised.
+
+## main.swift split
+
+`main.swift` (1,582 lines) moved by type into `MenuBarEnvironment.swift`,
+`MenuStore.swift`, `FolderViews.swift`, `AppDelegate.swift`; `main.swift` keeps
+only command-line dispatch (34 lines). A sorted line diff against the previous file
+showed only imports, the six OS checks now reading one `usesNativeVisibility`
+constant, and `isInMenuBarStrip` reusing `activeDisplayBounds()`.
+
+19 PASS lines; signed release build passed with the same warnings as before.
+Live: 4 bundles hidden on launch, Tailscale (popup 11554) opened, closed with Escape
+and hid again; normal quit restored all 4 and removed the journal.

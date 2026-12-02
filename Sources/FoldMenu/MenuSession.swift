@@ -18,7 +18,7 @@ enum MenuSession {
         // second pointer trip is needed when the item supports native AXPress.
         var ownerPID: pid_t = 0
         AXUIElementGetPid(item.element, &ownerPID)
-        let hosted = ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27
+        let hosted = usesNativeVisibility
         guard let rect = hosted ? item.frame : menuElementFrame(item.element), isInMenuBarStrip(rect) else {
             throw PlacementError("메뉴를 열 아이콘이 아직 화면에 보이지 않아요.")
         }
