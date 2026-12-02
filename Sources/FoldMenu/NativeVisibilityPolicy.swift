@@ -12,23 +12,34 @@ enum NativeVisibilityPolicy {
             if !pids.contains(slot.pid) { result[slot.pid, default: 0] += 1 }
         }
     }
-    /// One selected item as observed before folding.
-    struct Candidate {
-        let id: String
-        let pid: Int32?
-        let slotCount: Int
+    /// One running application with at least one slot on the menu bar.
+    struct AppSample {
+        let bundle: String
+        let pid: Int32
         let extrasCount: Int?
         let hasSingleHost: Bool
     }
-    /// System switches are per application: an item is foldable only when
-    /// hiding its application hides exactly that one selected item.
-    static func foldable(_ candidates: [Candidate]) -> Set<String> {
-        let perPID = Dictionary(grouping: candidates.compactMap(\.pid), by: { $0 }).mapValues(\.count)
-        return Set(candidates.filter { candidate in
-            guard let pid = candidate.pid else { return false }
-            return candidate.slotCount > 0 && perPID[pid] == 1
-                && (candidate.extrasCount ?? 1) <= 1 && candidate.hasSingleHost
-        }.map(\.id))
+    struct Plan {
+        var add: Set<String> = []
+        var remove: Set<String> = []
+        var skipped: [String: String] = [:]
+    }
+    static let multipleItemsReason = "메뉴바 항목이 여러 개라 따로 숨길 수 없습니다"
+    static let switchUnavailableReason = "시스템 설정에서 꺼져 있거나 찾을 수 없습니다"
+    static let notAppliedReason = "macOS가 숨김을 적용하지 않았습니다"
+
+    /// The difference between the selection and the managed set. System
+    /// switches are per application, so an app is added only when hiding it
+    /// hides exactly its one item. `blocked` holds apps macOS would not hide,
+    /// by the PID that failed; a relaunch (new PID) is tried again.
+    static func plan(selected: Set<String>, managed: Set<String>, visible: [AppSample], blocked: [String: Int32]) -> Plan {
+        var plan = Plan(remove: managed.subtracting(selected))
+        for app in visible where selected.contains(app.bundle) && !managed.contains(app.bundle) {
+            if blocked[app.bundle] == app.pid { plan.skipped[app.bundle] = notAppliedReason }
+            else if (app.extrasCount ?? 1) > 1 || !app.hasSingleHost { plan.skipped[app.bundle] = multipleItemsReason }
+            else { plan.add.insert(app.bundle) }
+        }
+        return plan
     }
     enum MaintenanceAction { case wait, keepHidden, rehide }
     // Initial mutation verifies every unrelated slot. Later observations must
@@ -44,6 +55,9 @@ enum NativeVisibilityPolicy {
         guard expectedOwnSlots > 0, own.count == expectedOwnSlots,
               own.allSatisfy({ $0.frame.width >= 20 && $0.frame.width <= 80 }),
               !slots.contains(where: { selectedPIDs.contains($0.pid) }) else { return false }
-        return counts(slots, excluding: [ownPID]) == expectedOthers
+        // Every unselected app must remain; apps launched or released while
+        // verifying may add slots.
+        let observed = counts(slots, excluding: [ownPID])
+        return expectedOthers.allSatisfy { observed[$0.key, default: 0] >= $0.value }
     }
 }

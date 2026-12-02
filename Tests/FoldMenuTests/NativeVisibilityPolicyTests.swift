@@ -30,20 +30,28 @@ enum NativeVisibilityPolicyTests {
         precondition(action([folder, other, shown]) == .rehide, "A visible managed app needs re-hiding")
         precondition(action([folder, other], selected: []) == .keepHidden, "Closed managed apps do not invalidate hiding")
         precondition(action([folder, other, newApp], selected: [44]) == .rehide, "Resolve restarted apps by their current PID")
-        func candidate(_ id: String, pid: Int32?, slots: Int = 1, extras: Int? = 1, single: Bool = true) -> NativeVisibilityPolicy.Candidate {
-            .init(id: id, pid: pid, slotCount: slots, extrasCount: extras, hasSingleHost: single)
+        // Unrelated apps may appear while verifying; an unselected app vanishing still fails.
+        precondition(NativeVisibilityPolicy.hidden(selectedPIDs: [1, 2], ownPID: 99, expectedOthers: [3: 1], slots: [folder, other, newApp]),
+                     "A newly launched or restored app must not fail verification")
+        typealias Sample = NativeVisibilityPolicy.AppSample
+        func sample(_ bundle: String, _ pid: Int32, extras: Int? = 1, single: Bool = true) -> Sample {
+            .init(bundle: bundle, pid: pid, extrasCount: extras, hasSingleHost: single)
         }
-        let foldable = NativeVisibilityPolicy.foldable
-        precondition(foldable([candidate("a:0", pid: 1), candidate("b:0", pid: 2)]) == ["a:0", "b:0"])
-        precondition(foldable([candidate("a:0", pid: 1), candidate("a:1", pid: 1), candidate("b:0", pid: 2)]) == ["b:0"],
-                     "Two selected items of one app share one switch; skip both, keep the rest")
-        precondition(foldable([candidate("a:0", pid: 1, extras: 2), candidate("b:0", pid: 2)]) == ["b:0"],
-                     "Hiding the app would also hide its unselected item")
-        precondition(foldable([candidate("a:0", pid: 1, extras: nil)]) == ["a:0"],
-                     "Hosted apps may not publish AXExtrasMenuBar")
-        precondition(foldable([candidate("a:0", pid: nil), candidate("b:0", pid: 2, slots: 0),
-                               candidate("c:0", pid: 3, single: false)]).isEmpty)
-        precondition(foldable([]).isEmpty)
+        let plan = NativeVisibilityPolicy.plan
+        var p = plan(["a", "b", "c"], ["a"], [sample("a", 1), sample("b", 2), sample("c", 3)], [:])
+        precondition(p.add == ["b", "c"] && p.remove.isEmpty && p.skipped.isEmpty, "Add visible selected apps not yet managed")
+        p = plan(["b"], ["a", "b"], [sample("b", 2)], [:])
+        precondition(p.add.isEmpty && p.remove == ["a"], "Release apps no longer selected, running or not")
+        p = plan(["a", "b"], [], [sample("a", 1, extras: 2), sample("b", 2, single: false)], [:])
+        precondition(p.add.isEmpty && p.skipped == ["a": NativeVisibilityPolicy.multipleItemsReason, "b": NativeVisibilityPolicy.multipleItemsReason],
+                     "Hiding the app would also hide its other items")
+        p = plan(["a"], [], [sample("a", 1, extras: nil)], [:])
+        precondition(p.add == ["a"], "Hosted apps may not publish AXExtrasMenuBar")
+        p = plan(["a", "b"], [], [sample("a", 1), sample("b", 2)], ["a": 1, "b": 9])
+        precondition(p.add == ["b"] && p.skipped["a"] == NativeVisibilityPolicy.notAppliedReason,
+                     "Do not retry an app macOS would not hide until it relaunches")
+        p = plan(["a", "x"], ["a"], [sample("a", 1), sample("y", 5)], [:])
+        precondition(p.add.isEmpty && p.remove.isEmpty && p.skipped.isEmpty, "Managed or unselected apps need no change")
         print("PASS: native hiding preserves unselected slots and requires a normal-sized folder")
     }
 }

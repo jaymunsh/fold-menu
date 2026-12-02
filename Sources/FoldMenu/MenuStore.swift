@@ -35,8 +35,8 @@ final class MenuStore: ObservableObject {
     @Published var borrowedCount = 0
     @Published var layoutEditing = false
     @Published var collapsed = false
-    // Selected items left on the menu bar because they cannot be folded.
-    @Published var skippedIDs: Set<String> = []
+    // Selected items left on the menu bar because they cannot be folded, with the reason.
+    @Published var skippedReasons: [String: String] = [:]
     @Published var folderIDs: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "folderIDs.v2") ?? [])
     private var refreshWaiters: [() -> Void] = []
     private var scanApplications: [NSRunningApplication] = []
@@ -133,7 +133,12 @@ final class MenuStore: ObservableObject {
                                                 element: host.element, frame: host.frame))
                 }
             }
-            items = scanResults.sorted { $0.frame.minX < $1.frame.minX }
+            // macOS 27 resolves fresh elements before every use; keep selected
+            // items a scan misses (hidden or overflowed) so the folder stays listed.
+            let retained = usesNativeVisibility
+                ? items.filter { item in folderIDs.contains(item.id) && !scanResults.contains { $0.id == item.id } }
+                : []
+            items = (scanResults + retained).sorted { $0.frame.minX < $1.frame.minX }
             scanApplications = []
             scanResults = []
             scanIcons = nil

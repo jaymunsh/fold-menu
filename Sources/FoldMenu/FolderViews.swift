@@ -37,8 +37,8 @@ struct FolderView: View {
                             }
                             .buttonStyle(.plain).help(item.name).accessibilityLabel(item.name)
                             .disabled(store.arranging || (usesNativeVisibility && !store.collapsed)
-                                      || store.skippedIDs.contains(item.id))
-                            .opacity(store.skippedIDs.contains(item.id) ? 0.35 : 1)
+                                      || store.skippedReasons[item.id] != nil)
+                            .opacity(store.skippedReasons[item.id] != nil ? 0.35 : 1)
                         }
                     }.padding(2)
                 }.frame(height: 44)

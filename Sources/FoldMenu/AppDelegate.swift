@@ -144,8 +144,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     }
                     return
                 }
+                if let nativeController = self.nativeController {
+                    // macOS 27 reconciles folded and unfolded states alike, so
+                    // selected apps launched later still join the folder.
+                    if UserDefaults.standard.bool(forKey: "layout.v2.completed"), !self.store.scanning { nativeController.validate() }
+                    return
+                }
                 guard self.store.collapsed, !self.store.scanning else { return }
-                if let nativeController = self.nativeController { nativeController.validate(); return }
                 let fingerprint = MenuTransport.statusWindowFingerprint()
                 guard self.discoveryScanPolicy.shouldScan(
                     fingerprint: fingerprint,

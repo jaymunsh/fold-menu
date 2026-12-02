@@ -3,6 +3,8 @@ import ApplicationServices
 
 /// macOS 27 keeps a real, square status item. Only the selected applications'
 /// system visibility switches change; no spacer or overlay covers the bar.
+/// `reconcile()` is the one path that moves the managed set toward the
+/// selection: startup, "다시 접기", checkbox changes and the 5-second check.
 @MainActor
 final class NativeMenuBarController {
     private let store: MenuStore
@@ -16,6 +18,14 @@ final class NativeMenuBarController {
     private var managedBundles: Set<String> = []
     // A startup-recovery notice survives the first fold, which resets messages.
     private var carriedNotice = ""
+    // Apps that cannot be folded in this run, by the PID that failed. A
+    // relaunch (new PID) or re-checking the app in settings retries it.
+    private var blocked: [String: (pid: pid_t, reason: String)] = [:]
+    // A selection change arrived while another operation was running.
+    private var pendingReconcile = false
+    // After a fail-open, automatic checks stop until the user acts again, so
+    // a persistent failure cannot unfold and refold the bar every 5 seconds.
+    private var autoSuspended = false
 
     init(store: MenuStore, folder: NSStatusItem, showError: @escaping () -> Void) {
         self.store = store
@@ -25,88 +35,185 @@ final class NativeMenuBarController {
 
     /// Returns a notice for the user when some journaled rows no longer exist.
     func recoverBeforeStartup() async throws -> String {
-        carriedNotice = Self.skippedNotice(try await session.recoverPreviousSession().count)
+        carriedNotice = skippedNotice(try await session.recoverPreviousSession())
         return carriedNotice
     }
 
-    private static func skippedNotice(_ count: Int) -> String {
-        count == 0 ? "" : "시스템 설정에서 찾지 못한 항목 \(count)개는 복구하지 못했습니다. 보이지 않으면 시스템 설정 → 메뉴바에서 켜 주세요."
+    private func skippedNotice(_ bundles: [String]) -> String {
+        bundles.isEmpty ? "" : "시스템 설정에서 찾지 못한 \(names(bundles))은(는) 복구하지 못했습니다. 보이지 않으면 시스템 설정 → 메뉴바에서 켜 주세요."
     }
 
-    /// Restores this session's switches. Skipped rows can never reappear, so
-    /// they leave the managed set before any visibility check.
+    /// Restores this session's switches and ends it.
     private func restoreSession() async throws -> String {
         let skipped = try await session.restore()
-        managedBundles.subtract(skipped)
-        return Self.skippedNotice(skipped.count)
+        managedBundles = []
+        return skippedNotice(skipped)
     }
 
     private static func joined(_ message: String, _ notice: String) -> String {
         [message, notice].filter { !$0.isEmpty }.joined(separator: " ")
     }
+
     func cancel() { task?.cancel() }
 
     private func bundle(_ item: MenuItem) throws -> String {
-        guard let delimiter = item.id.lastIndex(of: ":") else { throw MenuBarVisibilitySession.Failure.notManaged }
-        return String(item.id[..<delimiter])
+        guard let owner = Self.bundleID(of: item.id) else { throw MenuBarVisibilitySession.Failure.notManaged }
+        return owner
     }
 
+    private static func bundleID(of id: String) -> String? {
+        guard let delimiter = id.lastIndex(of: ":") else { return nil }
+        return String(id[..<delimiter])
+    }
+
+    private var selectedBundles: Set<String> { Set(store.folderIDs.compactMap(Self.bundleID(of:))) }
+
+    private func names(_ bundles: [String]) -> String {
+        bundles.sorted().map { bundle in
+            store.items.first { Self.bundleID(of: $0.id) == bundle }?.name
+                ?? NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first?.localizedName
+                ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle).map {
+                    FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "")
+                }
+                ?? bundle
+        }.joined(separator: ", ")
+    }
+
+    /// Explicit fold request (startup, "다시 접기"): resumes automatic checks.
     func collapse() {
-        guard task == nil, !store.arranging, !store.layoutEditing, !store.collapsed, !store.selected.isEmpty else { return }
-        let liveIDs = Set(store.selected.map(\.id))
-        let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
-        let missingRunningItem = store.folderIDs.subtracting(liveIDs).contains { id in
-            guard let delimiter = id.lastIndex(of: ":") else { return true }
-            return running.contains(String(id[..<delimiter]))
-        }
-        guard !missingRunningItem, store.borrowedCount == 0,
-              let baseline = HostedMenuSnapshot.read() else {
-            store.message = "항목과 메뉴바 배치를 모두 확인하지 못해 접지 않았습니다."
+        autoSuspended = false
+        reconcile()
+    }
+
+    /// The selection was edited in settings. Re-checked apps are retried.
+    func selectionChanged(unblocking bundles: Set<String>) {
+        for bundle in bundles { blocked[bundle] = nil }
+        autoSuspended = false
+        reconcile()
+    }
+
+    /// The 5-second check.
+    func validate() {
+        guard !autoSuspended else { return }
+        reconcile()
+    }
+
+    func recoverAfterWake() {
+        // Wake/display notifications can arrive before AX is available. Keep
+        // the current switches; the existing discovery timer retries.
+        validate()
+    }
+
+    private func reconcile() {
+        guard task == nil, !store.arranging else { pendingReconcile = true; return }
+        guard !store.layoutEditing else { return }
+        let started = ProcessInfo.processInfo.systemUptime
+        guard let sample = HostedMenuSnapshot.read() else { return }
+        trace("validate snapshot \(Int(((ProcessInfo.processInfo.systemUptime - started) * 1000).rounded()))ms")
+        let plan = NativeVisibilityPolicy.plan(selected: selectedBundles, managed: managedBundles,
+                                               visible: appSamples(sample),
+                                               blocked: blocked.mapValues(\.pid))
+        var skipped = plan.skipped
+        for (bundle, entry) in blocked where skipped[bundle] != nil { skipped[bundle] = entry.reason }
+        guard !plan.add.isEmpty || !plan.remove.isEmpty else {
+            setSkipped(skipped)
+            maintain(sample)
             return
         }
-        let counts = NativeVisibilityPolicy.counts(baseline.slots, excluding: [])
-        var bundleByID: [String: String] = [:]
-        let candidates = store.selected.map { item -> NativeVisibilityPolicy.Candidate in
-            var pid: pid_t = 0
-            guard AXUIElementGetPid(item.element, &pid) == .success, let owner = try? bundle(item) else {
-                return .init(id: item.id, pid: nil, slotCount: 0, extrasCount: nil, hasSingleHost: false)
+        let target = managedBundles.subtracting(plan.remove).union(plan.add)
+        addPanelItems(for: plan.add, from: sample)
+        store.arranging = true
+        store.activity = plan.add.isEmpty ? "폴더에서 꺼내는 중…" : "폴더 접는 중…"
+        task = Task { [weak self] in
+            guard let self else { return }
+            defer { self.finish() }
+            do {
+                let managed = try await self.session.manage(target)
+                self.managedBundles = managed
+                for bundle in target.subtracting(managed) {
+                    self.block(bundle, reason: NativeVisibilityPolicy.switchUnavailableReason, skipped: &skipped)
+                }
+                self.selectedPIDs = self.liveManagedPIDs
+                self.expectedOwnSlots = sample.slots.filter { $0.pid == getpid() }.count
+                self.expectedOthers = NativeVisibilityPolicy.counts(sample.slots, excluding: self.selectedPIDs.union([getpid()]))
+                try await self.waitUntilHiddenIsolating(&skipped)
+                self.store.collapsed = !self.managedBundles.isEmpty
+                self.setSkipped(skipped)
+                let newlySkipped = plan.add.filter { skipped[$0] != nil }
+                self.store.message = Self.joined(
+                    newlySkipped.isEmpty ? "" : "\(self.names(Array(newlySkipped)))은(는) 접을 수 없어 메뉴바에 둡니다.",
+                    self.carriedNotice)
+                self.carriedNotice = ""
+                trace("native visibility reconciled managed=\(self.managedBundles.sorted()) added=\(plan.add.sorted()) removed=\(plan.remove.sorted()) skipped=\(skipped.keys.sorted())")
+            } catch {
+                await self.failOpen(error)
+                self.showError()
             }
-            bundleByID[item.id] = owner
+        }
+    }
+
+    /// Running, selected, unmanaged applications that occupy a menu-bar slot.
+    private func appSamples(_ sample: HostedMenuSnapshot) -> [NativeVisibilityPolicy.AppSample] {
+        let wanted = selectedBundles.subtracting(managedBundles)
+        guard !wanted.isEmpty else { return [] }
+        return NSWorkspace.shared.runningApplications.compactMap { app in
+            let pid = app.processIdentifier
+            guard let bundle = app.bundleIdentifier, wanted.contains(bundle),
+                  sample.slots.contains(where: { $0.pid == pid }) else { return nil }
             let root = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(root, 0.25)
             let extrasCount = attribute(root, kAXExtrasMenuBarAttribute).flatMap { extras -> Int? in
                 guard CFGetTypeID(extras) == AXUIElementGetTypeID() else { return nil }
                 return (attribute(extras as! AXUIElement, kAXChildrenAttribute) as? [AXUIElement])?.count
             }
-            return .init(id: item.id, pid: pid, slotCount: counts[pid] ?? 0, extrasCount: extrasCount,
-                         hasSingleHost: baseline.singleItems(for: pid) != nil)
+            return .init(bundle: bundle, pid: pid, extrasCount: extrasCount, hasSingleHost: sample.singleItems(for: pid) != nil)
         }
-        let foldableIDs = NativeVisibilityPolicy.foldable(candidates)
-        guard !foldableIDs.isEmpty else {
-            store.message = "접을 수 있는 항목이 없어 펼친 상태를 유지합니다."
-            return
+    }
+
+    /// Apps launched after the last scan still need a panel entry.
+    private func addPanelItems(for bundles: Set<String>, from sample: HostedMenuSnapshot) {
+        for bundle in bundles {
+            guard let id = store.folderIDs.first(where: { Self.bundleID(of: $0) == bundle }),
+                  !store.items.contains(where: { $0.id == id }),
+                  let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first,
+                  let host = sample.singleItems(for: app.processIdentifier)?.first else { continue }
+            let icon = app.icon ?? NSImage(systemSymbolName: "app", accessibilityDescription: nil)!
+            store.items.append(MenuItem(id: id, name: app.localizedName ?? bundle, icon: icon, element: host.element, frame: host.frame))
         }
-        let bundles = Set(foldableIDs.compactMap { bundleByID[$0] })
-        let selectedIDs = store.selected.map(\.id)
-        expectedOwnSlots = baseline.slots.filter { $0.pid == getpid() }.count
+    }
+
+    private func block(_ bundle: String, reason: String, skipped: inout [String: String]) {
+        let pid = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first?.processIdentifier ?? 0
+        blocked[bundle] = (pid, reason)
+        skipped[bundle] = reason
+    }
+
+    private func setSkipped(_ reasons: [String: String]) {
+        let byID = Dictionary(uniqueKeysWithValues: store.folderIDs.compactMap { id in
+            Self.bundleID(of: id).flatMap { reasons[$0] }.map { (id, $0) }
+        })
+        if store.skippedReasons != byID { store.skippedReasons = byID }
+    }
+
+    /// A managed app that is visible again (for example after a relaunch) is hidden again.
+    private func maintain(_ sample: HostedMenuSnapshot) {
+        guard store.collapsed,
+              NativeVisibilityPolicy.maintenance(selectedPIDs: liveManagedPIDs, ownPID: getpid(), slots: sample.slots) == .rehide else { return }
+        captureCurrentBaseline(sample)
         store.arranging = true
-        store.activity = "폴더 접는 중…"
+        store.activity = "폴더 숨김 복구 중…"
         task = Task { [weak self] in
             guard let self else { return }
             defer { self.finish() }
             do {
-                let managed = try await self.session.hide(bundles)
-                self.managedBundles = managed
-                self.selectedPIDs = self.liveManagedPIDs
-                self.expectedOthers = NativeVisibilityPolicy.counts(baseline.slots, excluding: self.selectedPIDs.union([getpid()]))
-                self.store.skippedIDs = Set(selectedIDs.filter { !managed.contains(bundleByID[$0] ?? "") })
-                try await self.waitUntilHidden()
-                self.store.collapsed = true
-                let skipped = self.store.skippedIDs.count
-                self.store.message = Self.joined(skipped == 0 ? "" : "접을 수 없는 항목 \(skipped)개는 메뉴바에 그대로 둡니다.",
-                                                 self.carriedNotice)
-                self.carriedNotice = ""
-                trace("native visibility folded bundles=\(managed.sorted()) skipped=\(self.store.skippedIDs.sorted()) length=\(self.folder.length)")
+                try await self.session.hide(self.managedBundles, forceWrite: true)
+                var skipped = self.store.skippedReasons.reduce(into: [String: String]()) { result, entry in
+                    if let bundle = Self.bundleID(of: entry.key) { result[bundle] = entry.value }
+                }
+                try await self.waitUntilHiddenIsolating(&skipped)
+                self.store.collapsed = !self.managedBundles.isEmpty
+                self.setSkipped(skipped)
+                trace("native visibility reconciled after menu-bar change")
             } catch {
                 await self.failOpen(error)
                 self.showError()
@@ -141,17 +248,45 @@ final class NativeMenuBarController {
         throw PlacementError("macOS가 숨김 설정을 반영하지 않아 항목을 다시 펼쳤습니다.")
     }
 
+    /// If some managed apps stay visible (their switch does not control their
+    /// item), release only those and verify the rest once more.
+    private func waitUntilHiddenIsolating(_ skipped: inout [String: String]) async throws {
+        do {
+            try await waitUntilHidden()
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            guard let sample = HostedMenuSnapshot.read() else { throw error }
+            let stuck = NSWorkspace.shared.runningApplications.compactMap { app -> String? in
+                guard let bundle = app.bundleIdentifier, managedBundles.contains(bundle),
+                      sample.slots.contains(where: { $0.pid == app.processIdentifier }) else { return nil }
+                return bundle
+            }
+            guard !stuck.isEmpty else { throw error }
+            for bundle in stuck { block(bundle, reason: NativeVisibilityPolicy.notAppliedReason, skipped: &skipped) }
+            managedBundles = try await session.manage(managedBundles.subtracting(stuck))
+            captureCurrentBaseline(sample)
+            trace("native visibility released apps macOS did not hide: \(stuck.sorted())")
+            try await waitUntilHidden()
+        }
+    }
+
     private func finish() {
         task = nil
         store.arranging = false
         store.activity = ""
+        if pendingReconcile {
+            pendingReconcile = false
+            DispatchQueue.main.async { [weak self] in self?.reconcile() }
+        }
     }
 
     private func failOpen(_ error: Error) async {
+        autoSuspended = true
         do {
             let notice = try await restoreSession()
             store.collapsed = false
-            store.skippedIDs = []
+            store.skippedReasons = [:]
             store.message = Self.joined(error is CancellationError ? "작업을 취소하고 항목을 펼쳤습니다." : error.localizedDescription, notice)
         } catch {
             store.message = "항목 복구를 마치지 못했습니다. \(error.localizedDescription)"
@@ -166,7 +301,8 @@ final class NativeMenuBarController {
 
     func activate(_ item: MenuItem) {
         if store.collapsed, let owner = try? bundle(item), !managedBundles.contains(owner) {
-            store.message = "\(item.name)은(는) 접을 수 없어 메뉴바에서 직접 사용해 주세요."
+            let reason = store.skippedReasons[item.id].map { " (\($0))" } ?? ""
+            store.message = "\(item.name)은(는) 접을 수 없어 메뉴바에서 직접 사용해 주세요.\(reason)"
             showError()
             return
         }
@@ -195,9 +331,23 @@ final class NativeMenuBarController {
                 trace("native visibility menu returned \(item.id)")
             } catch {
                 if let failureFile = menuFailureFile { try? menuOperationDiagnostics.saveFailure(error, to: failureFile) }
-                await self.failOpen(error)
+                await self.rehideAfterMenuFailure(error, item: item)
                 self.showError()
             }
+        }
+    }
+
+    /// One app's menu failing must not unfold the folder. Hide the managed set
+    /// again; only if that cannot be verified, fail open as before.
+    private func rehideAfterMenuFailure(_ error: Error, item: MenuItem) async {
+        do {
+            try await session.hide(managedBundles, forceWrite: true)
+            try await waitUntilHidden()
+            let reason = error is CancellationError ? "\(item.name) 메뉴 대기를 취소했습니다." : error.localizedDescription
+            store.message = "\(reason) 다른 항목은 폴더에 그대로 있습니다."
+            trace("native visibility kept folded after menu failure: \(item.id)")
+        } catch {
+            await failOpen(error)
         }
     }
 
@@ -243,12 +393,6 @@ final class NativeMenuBarController {
         restoreLayout(editing: true)
     }
 
-    func recoverAfterWake() {
-        // Wake/display notifications can arrive before AX is available. Keep
-        // the current switches; the existing discovery timer retries validation.
-        validate()
-    }
-
     private func restoreLayout(editing: Bool) {
         guard task == nil, !store.arranging else { return }
         store.arranging = true
@@ -256,13 +400,13 @@ final class NativeMenuBarController {
         task = Task { [weak self] in
             guard let self else { return }
             do {
+                let released = self.liveManagedPIDs
                 let notice = try await self.restoreSession()
                 self.store.collapsed = false
-                self.store.skippedIDs = []
+                self.store.skippedReasons = [:]
                 var visible = false
                 for _ in 0..<40 {
-                    let running = self.liveManagedPIDs
-                    if let snapshot = HostedMenuSnapshot.read(), running.allSatisfy({ pid in snapshot.slots.contains { $0.pid == pid } }) { visible = true; break }
+                    if let snapshot = HostedMenuSnapshot.read(), released.allSatisfy({ pid in snapshot.slots.contains { $0.pid == pid } }) { visible = true; break }
                     try await Task.sleep(for: .milliseconds(100))
                 }
                 guard visible else { throw PlacementError("메뉴바 항목이 다시 나타나는 것을 확인하지 못했습니다.") }
@@ -277,37 +421,6 @@ final class NativeMenuBarController {
         }
     }
 
-    /// One light check at the existing discovery interval; never continuously
-    /// scan hidden app AX trees or overwrite the cached folder with an empty list.
-    func validate() {
-        guard task == nil, store.collapsed, !store.arranging else { return }
-        let started = ProcessInfo.processInfo.systemUptime
-        let sample = HostedMenuSnapshot.read()
-        trace("validate snapshot \(Int(((ProcessInfo.processInfo.systemUptime - started) * 1000).rounded()))ms")
-        switch NativeVisibilityPolicy.maintenance(selectedPIDs: liveManagedPIDs, ownPID: getpid(), slots: sample?.slots) {
-        case .wait, .keepHidden:
-            return
-        case .rehide:
-            guard let sample else { return }
-            captureCurrentBaseline(sample)
-            store.arranging = true
-            store.activity = "폴더 숨김 복구 중…"
-            task = Task { [weak self] in
-                guard let self else { return }
-                defer { self.finish() }
-                do {
-                    try await self.session.hide(self.managedBundles, forceWrite: true)
-                    try await self.waitUntilHidden()
-                    self.store.message = ""
-                    trace("native visibility reconciled after menu-bar change")
-                } catch {
-                    await self.failOpen(error)
-                    self.showError()
-                }
-            }
-        }
-    }
-
     func restoreForQuit() async throws {
         let pending = task
         pending?.cancel()
@@ -315,6 +428,6 @@ final class NativeMenuBarController {
         let notice = try await restoreSession()
         if !notice.isEmpty { trace(notice) }
         store.collapsed = false
-        store.skippedIDs = []
+        store.skippedReasons = [:]
     }
 }
