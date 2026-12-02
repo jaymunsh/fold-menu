@@ -36,7 +36,9 @@ struct FolderView: View {
                                     .frame(width: 24, height: 24).frame(width: 38, height: 38)
                             }
                             .buttonStyle(.plain).help(item.name).accessibilityLabel(item.name)
-                            .disabled(store.arranging || (usesNativeVisibility && !store.collapsed))
+                            .disabled(store.arranging || (usesNativeVisibility && !store.collapsed)
+                                      || store.skippedIDs.contains(item.id))
+                            .opacity(store.skippedIDs.contains(item.id) ? 0.35 : 1)
                         }
                     }.padding(2)
                 }.frame(height: 44)

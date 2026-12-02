@@ -35,6 +35,8 @@ final class MenuStore: ObservableObject {
     @Published var borrowedCount = 0
     @Published var layoutEditing = false
     @Published var collapsed = false
+    // Selected items left on the menu bar because they cannot be folded.
+    @Published var skippedIDs: Set<String> = []
     @Published var folderIDs: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "folderIDs.v2") ?? [])
     private var refreshWaiters: [() -> Void] = []
     private var scanApplications: [NSRunningApplication] = []

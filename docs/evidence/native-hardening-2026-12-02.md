@@ -58,3 +58,34 @@ Live (single display): the new journal recorded
 three. HoldImg (popup 11577) opened, closed and hid again; lifecycle script 7 PASS;
 normal quit restored all 4 and removed the journal. The OS removing a row while
 hidden was not reproduced; that path is covered by unit tests only.
+
+## Skipping items that cannot be folded
+
+Folding now judges each selected item. An item is skipped when hiding its
+application would not hide exactly that one item (unreadable PID, no menu-bar slot,
+two selected items from one app, an app exposing more than one item, or more than
+one host per display), or when its system switch is missing or already off. The
+rest are hidden. Skipped items stay selected and visible, are dimmed and disabled in
+the folder panel, and the fold message gives their count. Switches that were off
+are never journaled, so recovery cannot turn them on. If nothing can be folded,
+no setting is written and no journal is created.
+
+Unit tests (19 PASS lines): `foldable` cases above; session hides only the switch
+that was on, journals only it, rejects revealing a skipped bundle without writing,
+leaves the user-disabled switch off after restore, and writes nothing when no
+bundle is foldable.
+
+Live (single display): normal fold of the same 4 bundles (`skipped=[]`), Docker
+Desktop (popup 11599) opened and hid again, lifecycle 7 PASS, quit restored all 4.
+
+A live skip was attempted with a temporary two-item probe app added to a backed-up
+copy of the selection. The menu bar was full: once Fold Menu's icon was added, both
+probe items moved into the system overflow and left the accessibility scan. The
+existing rule that a running selected app missing from the scan holds the whole
+fold (deliberately unchanged in this work) then applied, so the skip path was not
+reached live. The selection was restored from the backup (6 IDs) afterwards. The
+probe may remain listed under System Settings → Menu Bar.
+
+Remaining limitation: a selected app that is running but absent from the scan,
+for example because it overflowed or the user turned its switch off, still stops
+the whole fold.

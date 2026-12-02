@@ -212,6 +212,33 @@ enum MenuBarVisibilityTests {
         let legacy = try JSONDecoder().decode(MenuBarVisibilitySession.Record.self,
                                               from: Data(#"{"owner":"x","pid":1,"originals":{"chosen":true}}"#.utf8))
         precondition(legacy.rowOwners == nil && legacy.originals == ["chosen": true])
+        let mixMemory = Memory(try domain(row("ok", true) + row("off", false)))
+        let (mixSession, mixJournal) = makeSession(mixMemory, "mix.json")
+        let managed = try await mixSession.hide(["ok", "off", "norow"])
+        precondition(managed == ["ok"], "Fold what can be folded")
+        let mixRecord = try JSONDecoder().decode(MenuBarVisibilitySession.Record.self, from: Data(contentsOf: mixJournal))
+        precondition(Set(mixRecord.originals.keys) == ["ok"], "Never journal a switch we did not change")
+        try await mixSession.hide(managed)
+        do {
+            try await mixSession.hide(["ok", "off", "norow"])
+            preconditionFailure("Later calls must name exactly the managed set")
+        } catch MenuBarVisibilitySession.Failure.notManaged { }
+        let mixWrites = mixMemory.writes
+        do {
+            try await mixSession.reveal("off")
+            preconditionFailure("A skipped item is not ours to reveal")
+        } catch MenuBarVisibilitySession.Failure.notManaged { }
+        precondition(mixMemory.writes == mixWrites, "Rejecting a skipped item must not write settings")
+        try await mixSession.restore()
+        let mixStates = try MenuBarVisibilityPreferences.states(mixMemory.data)
+        precondition(mixStates["ok"] == true && mixStates["off"] == false, "Never enable a switch the user disabled")
+        // Nothing foldable: no write, no journal.
+        let noneWrites = mixMemory.writes
+        do {
+            try await mixSession.hide(["off", "norow"])
+            preconditionFailure("Nothing foldable must fail")
+        } catch MenuBarVisibilitySession.Failure.alreadyDisabled { }
+        precondition(mixMemory.writes == noneWrites && !FileManager.default.fileExists(atPath: mixJournal.path))
         print("PASS: native visibility journals before mutation, verifies writes, restores owned settings, and isolates recovery owners")
     }
 }

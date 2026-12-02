@@ -64,49 +64,54 @@ final class NativeMenuBarController {
             store.message = "항목과 메뉴바 배치를 모두 확인하지 못해 접지 않았습니다."
             return
         }
-        do {
-            var pids = Set<pid_t>()
-            var bundles = Set<String>()
-            let counts = NativeVisibilityPolicy.counts(baseline.slots, excluding: [])
-            for item in store.selected {
-                var pid: pid_t = 0
-                guard AXUIElementGetPid(item.element, &pid) == .success, (counts[pid] ?? 0) > 0,
-                      pids.insert(pid).inserted else {
-                    throw PlacementError("같은 앱의 여러 항목을 구분할 수 없어 접지 않았습니다.")
-                }
-                let root = AXUIElementCreateApplication(pid)
-                AXUIElementSetMessagingTimeout(root, 0.25)
-                let extrasCount = attribute(root, kAXExtrasMenuBarAttribute).flatMap { extras -> Int? in
-                    guard CFGetTypeID(extras) == AXUIElementGetTypeID() else { return nil }
-                    return (attribute(extras as! AXUIElement, kAXChildrenAttribute) as? [AXUIElement])?.count
-                }
-                guard (extrasCount == nil || extrasCount! <= 1), baseline.singleItems(for: pid) != nil else {
-                    throw PlacementError("같은 앱의 여러 항목을 구분할 수 없어 접지 않았습니다.")
-                }
-                bundles.insert(try bundle(item))
+        let counts = NativeVisibilityPolicy.counts(baseline.slots, excluding: [])
+        var bundleByID: [String: String] = [:]
+        let candidates = store.selected.map { item -> NativeVisibilityPolicy.Candidate in
+            var pid: pid_t = 0
+            guard AXUIElementGetPid(item.element, &pid) == .success, let owner = try? bundle(item) else {
+                return .init(id: item.id, pid: nil, slotCount: 0, extrasCount: nil, hasSingleHost: false)
             }
-            selectedPIDs = pids
-            expectedOwnSlots = baseline.slots.filter { $0.pid == getpid() }.count
-            expectedOthers = NativeVisibilityPolicy.counts(baseline.slots, excluding: pids.union([getpid()]))
-            managedBundles = bundles
-            store.arranging = true
-            store.activity = "폴더 접는 중…"
-            task = Task { [weak self] in
-                guard let self else { return }
-                defer { self.finish() }
-                do {
-                    try await self.session.hide(bundles)
-                    try await self.waitUntilHidden()
-                    self.store.collapsed = true
-                    self.store.message = self.carriedNotice
-                    self.carriedNotice = ""
-                    trace("native visibility folded bundles=\(bundles.sorted()) length=\(self.folder.length)")
-                } catch {
-                    await self.failOpen(error)
-                    self.showError()
-                }
+            bundleByID[item.id] = owner
+            let root = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(root, 0.25)
+            let extrasCount = attribute(root, kAXExtrasMenuBarAttribute).flatMap { extras -> Int? in
+                guard CFGetTypeID(extras) == AXUIElementGetTypeID() else { return nil }
+                return (attribute(extras as! AXUIElement, kAXChildrenAttribute) as? [AXUIElement])?.count
             }
-        } catch { store.message = error.localizedDescription }
+            return .init(id: item.id, pid: pid, slotCount: counts[pid] ?? 0, extrasCount: extrasCount,
+                         hasSingleHost: baseline.singleItems(for: pid) != nil)
+        }
+        let foldableIDs = NativeVisibilityPolicy.foldable(candidates)
+        guard !foldableIDs.isEmpty else {
+            store.message = "접을 수 있는 항목이 없어 펼친 상태를 유지합니다."
+            return
+        }
+        let bundles = Set(foldableIDs.compactMap { bundleByID[$0] })
+        let selectedIDs = store.selected.map(\.id)
+        expectedOwnSlots = baseline.slots.filter { $0.pid == getpid() }.count
+        store.arranging = true
+        store.activity = "폴더 접는 중…"
+        task = Task { [weak self] in
+            guard let self else { return }
+            defer { self.finish() }
+            do {
+                let managed = try await self.session.hide(bundles)
+                self.managedBundles = managed
+                self.selectedPIDs = self.liveManagedPIDs
+                self.expectedOthers = NativeVisibilityPolicy.counts(baseline.slots, excluding: self.selectedPIDs.union([getpid()]))
+                self.store.skippedIDs = Set(selectedIDs.filter { !managed.contains(bundleByID[$0] ?? "") })
+                try await self.waitUntilHidden()
+                self.store.collapsed = true
+                let skipped = self.store.skippedIDs.count
+                self.store.message = Self.joined(skipped == 0 ? "" : "접을 수 없는 항목 \(skipped)개는 메뉴바에 그대로 둡니다.",
+                                                 self.carriedNotice)
+                self.carriedNotice = ""
+                trace("native visibility folded bundles=\(managed.sorted()) skipped=\(self.store.skippedIDs.sorted()) length=\(self.folder.length)")
+            } catch {
+                await self.failOpen(error)
+                self.showError()
+            }
+        }
     }
 
     private var liveManagedPIDs: Set<pid_t> {
@@ -146,6 +151,7 @@ final class NativeMenuBarController {
         do {
             let notice = try await restoreSession()
             store.collapsed = false
+            store.skippedIDs = []
             store.message = Self.joined(error is CancellationError ? "작업을 취소하고 항목을 펼쳤습니다." : error.localizedDescription, notice)
         } catch {
             store.message = "항목 복구를 마치지 못했습니다. \(error.localizedDescription)"
@@ -159,6 +165,11 @@ final class NativeMenuBarController {
     }
 
     func activate(_ item: MenuItem) {
+        if store.collapsed, let owner = try? bundle(item), !managedBundles.contains(owner) {
+            store.message = "\(item.name)은(는) 접을 수 없어 메뉴바에서 직접 사용해 주세요."
+            showError()
+            return
+        }
         guard task == nil, store.collapsed, !store.arranging,
               let baseline = HostedMenuSnapshot.read(),
               NativeVisibilityPolicy.maintenance(selectedPIDs: liveManagedPIDs, ownPID: getpid(), slots: baseline.slots) != .wait else { return }
@@ -241,6 +252,7 @@ final class NativeMenuBarController {
             do {
                 let notice = try await self.restoreSession()
                 self.store.collapsed = false
+                self.store.skippedIDs = []
                 var visible = false
                 for _ in 0..<40 {
                     let running = self.liveManagedPIDs
@@ -295,5 +307,6 @@ final class NativeMenuBarController {
         let notice = try await restoreSession()
         if !notice.isEmpty { trace(notice) }
         store.collapsed = false
+        store.skippedIDs = []
     }
 }

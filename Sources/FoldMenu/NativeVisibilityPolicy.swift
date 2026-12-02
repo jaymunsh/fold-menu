@@ -12,6 +12,24 @@ enum NativeVisibilityPolicy {
             if !pids.contains(slot.pid) { result[slot.pid, default: 0] += 1 }
         }
     }
+    /// One selected item as observed before folding.
+    struct Candidate {
+        let id: String
+        let pid: Int32?
+        let slotCount: Int
+        let extrasCount: Int?
+        let hasSingleHost: Bool
+    }
+    /// System switches are per application: an item is foldable only when
+    /// hiding its application hides exactly that one selected item.
+    static func foldable(_ candidates: [Candidate]) -> Set<String> {
+        let perPID = Dictionary(grouping: candidates.compactMap(\.pid), by: { $0 }).mapValues(\.count)
+        return Set(candidates.filter { candidate in
+            guard let pid = candidate.pid else { return false }
+            return candidate.slotCount > 0 && perPID[pid] == 1
+                && (candidate.extrasCount ?? 1) <= 1 && candidate.hasSingleHost
+        }.map(\.id))
+    }
     enum MaintenanceAction { case wait, keepHidden, rehide }
     // Initial mutation verifies every unrelated slot. Later observations must
     // allow apps/displays to come and go without restoring managed switches.

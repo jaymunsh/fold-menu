@@ -84,21 +84,28 @@ actor MenuBarVisibilitySession {
         self.startRecovery = startRecovery
     }
 
-    func hide(_ bundles: Set<String>, forceWrite: Bool = false) throws {
+    /// Hides the requested bundles whose switch is currently on and returns
+    /// them. Missing or user-disabled switches are left alone and never
+    /// journaled, so recovery cannot turn on what the user turned off.
+    @discardableResult
+    func hide(_ bundles: Set<String>, forceWrite: Bool = false) throws -> Set<String> {
         try Task.checkCancellation()
-        guard !bundles.isEmpty else { return }
-        try Self.locked(journalURL) {
+        guard !bundles.isEmpty else { return [] }
+        return try Self.locked(journalURL) {
             var record = try Self.load(journalURL)
             if let existing = record, existing.owner != owner { throw Failure.activeSession }
             if let existing = record, Set(existing.originals.keys) != bundles { throw Failure.notManaged }
             if record == nil {
                 let latest = try driver.read()
                 let current = try MenuBarVisibilityPreferences.states(latest)
-                guard bundles.allSatisfy({ current[$0] != nil }) else { throw MenuBarVisibilityPreferences.Failure.missingTarget }
-                guard bundles.allSatisfy({ current[$0] == true }) else { throw Failure.alreadyDisabled }
+                let chosen = bundles.filter { current[$0] == true }
+                guard !chosen.isEmpty else {
+                    if bundles.allSatisfy({ current[$0] == nil }) { throw MenuBarVisibilityPreferences.Failure.missingTarget }
+                    throw Failure.alreadyDisabled
+                }
                 let rows = try MenuBarVisibilityPreferences.rowOwners(latest)
-                record = Record(owner: owner, pid: getpid(), originals: Dictionary(uniqueKeysWithValues: bundles.map { ($0, true) }),
-                                rowOwners: rows.filter { bundles.contains($0.key) })
+                record = Record(owner: owner, pid: getpid(), originals: Dictionary(uniqueKeysWithValues: chosen.map { ($0, true) }),
+                                rowOwners: rows.filter { chosen.contains($0.key) })
                 try JSONEncoder().encode(record!).write(to: journalURL, options: .atomic)
             }
             if !watcherStarted {
@@ -106,7 +113,9 @@ actor MenuBarVisibilitySession {
                 watcherStarted = true
             }
             try Task.checkCancellation()
-            try Self.apply(Dictionary(uniqueKeysWithValues: bundles.map { ($0, false) }), driver: driver, forceWrite: forceWrite)
+            let managed = Set(record!.originals.keys)
+            try Self.apply(Dictionary(uniqueKeysWithValues: managed.map { ($0, false) }), driver: driver, forceWrite: forceWrite)
+            return managed
         }
     }
 
@@ -211,7 +220,7 @@ actor MenuBarVisibilitySession {
         }
         source.resume()
         if kill(pid, 0) != 0, errno == ESRCH {
-            try? recover(journalURL: journal, expectedOwner: owner)
+            _ = try? recover(journalURL: journal, expectedOwner: owner)
             exit(0)
         }
         dispatchMain()
