@@ -45,3 +45,30 @@ late app and a failing menu; the user's saved preferences were backed up and res
   in quick succession applied both in order. Unchecking every app removed the journal
   and showed all; re-checking folded again.
 - Not-running apps drop out of the list once unchecked (by design; see CHANGELOG).
+
+## Final review fixes
+
+Independent review: Critical 0, Important 4.
+
+1. A first fold where no requested app had a usable switch threw and failed open.
+   `manage` now returns an empty set; the controller blocks those apps. Unit test RED
+   (`alreadyDisabled`) → GREEN.
+2. "대기 취소" during a menu wait unfolded everything: the cancelled task could not
+   write settings. Live RED ("작업을 취소하고 항목을 펼쳤습니다", journal removed) →
+   GREEN after moving the re-hide into a fresh task ("kept folded after menu failure",
+   journal kept, all icons hidden).
+3. A held row that macOS rewrites to list only a bare executable was skipped by
+   restoration and the journal deleted while the switch stayed off. Restoration and
+   write verification now accept every row; only the choice of what to hide uses the
+   stricter rule. Unit test RED → GREEN.
+4. Blocked apps were recorded by the first process with the bundle ID rather than the
+   slot owner; now the slot PID is used (no unit test; needs a multi-process app).
+
+The remaining minor findings are listed in the release notes' limits or left for later.
+
+## Final regression
+
+19 PASS lines; signed release build. With the user's 7-app selection (Claude, Codex
+and Docker not running): fold of the 4 running apps; Tailscale, Orca and donts3p
+menus opened, closed and hid again; lifecycle script 7 PASS; still hidden after 60 s;
+normal quit restored all 4 and removed the journal; no fail-open in the trace.
