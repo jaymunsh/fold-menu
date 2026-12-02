@@ -1,6 +1,6 @@
 # Fold Menu: 설계·구현·문제 해결 기록
 
-기록 기준: 2026-10-01, 2026-12-02 일부 갱신(진행 순서 표, 4절 파일 표, 7절 2번). 이 문서는 초기 요구부터 현재 구현까지의 **의사결정과 기술적 이유**를 한곳에서 읽기 위한 요약이다. 실행별 좌표·창 번호·로그와 검증 범위는 [검증 기록](verification.md)과 [멀티모니터 실측](evidence/multi-monitor-2026-09-23.md)에 남긴다. 여기서 “구현”은 코드에 존재한다는 뜻이고, “실기 확인”은 명시된 OS·장치·앱에서 관찰했다는 뜻이다. 둘을 혼동하지 않는다.
+기록 기준: 2026-10-01, 2026-12-02 일부 갱신(진행 순서 표, 4절 파일 표, 4절 macOS 27 동기화, 7절 2번). 이 문서는 초기 요구부터 현재 구현까지의 **의사결정과 기술적 이유**를 한곳에서 읽기 위한 요약이다. 실행별 좌표·창 번호·로그와 검증 범위는 [검증 기록](verification.md)과 [멀티모니터 실측](evidence/multi-monitor-2026-09-23.md)에 남긴다. 여기서 “구현”은 코드에 존재한다는 뜻이고, “실기 확인”은 명시된 OS·장치·앱에서 관찰했다는 뜻이다. 둘을 혼동하지 않는다.
 
 동작·화면 실측은 주로 9월 22~24일 기록이며, 9월 25일 확인한 미해결 사항과 9월 26일의 브랜드 자산·GitHub 공개 작업을 함께 정리했다. 9월 28일 갱신은 블로그 참고용 문서 보완이다. 앱 동작을 수정하거나 잠금·절전·macOS 27 실기 검증을 새로 완료한 작업이 아니다.
 
@@ -37,6 +37,7 @@
 | 2026-10-01 | 이동 확인 회차 내 조회 공유, 검색용 아이콘 인덱스·중복 변경 발행 축소, 설정 간소화, 제한된 로컬 실패 진단 추가. 전후 유휴 CPU·메모리 실측과 편집·접기 회귀, 메뉴 반복 검사 성공·간헐 실패를 함께 기록 |
 | 2026-10-27 ~ 11-01 | macOS 27: 시스템의 앱별 메뉴바 표시 설정으로 숨기는 별도 경로, 복구 기록과 종료 감시 프로세스, 0.2.0 프리릴리스. 상세는 [0.2.0 릴리스 기록](releases/v0.2.0.md) |
 | 2026-12-02 | macOS 27.2.1 재검증, 권한 부여 후 복구 재시도·설정 행 소실 시 부분 복구·접을 수 없는 항목 건너뛰기, `main.swift` 분리, CI, 메뉴 경로 실측. 상세는 [검증 기록](evidence/native-hardening-2026-12-02.md) |
+| 2026-12-02 (0.3.0) | macOS 27 체크 목록 편집, 늦게 켠 앱 자동 접기, 앱별 실패 격리, 접지 못한 이유 표시. Orca 설정 행·Claude 팝업 대응. 상세는 [사용성 검증 기록](evidence/native-usability-2026-12-02.md) |
 
 ## 2. 설계가 바뀐 이유
 
@@ -87,7 +88,7 @@
 | 책임 | 주요 파일 | 동작 |
 | --- | --- | --- |
 | 앱·UI·상태 조정 | [`AppDelegate.swift`](../Sources/FoldMenu/AppDelegate.swift), [`FolderViews.swift`](../Sources/FoldMenu/FolderViews.swift), [`MenuBarEnvironment.swift`](../Sources/FoldMenu/MenuBarEnvironment.swift), [`main.swift`](../Sources/FoldMenu/main.swift) | 단일 `NSStatusItem`, SwiftUI 폴더·설정, 편집/접기, 화면별 오버레이, 주기적 검색, 복구 연결. OS 분기 상수와 공용 헬퍼, 명령줄 진입점 |
-| macOS 27 숨김 | [`NativeMenuBarController.swift`](../Sources/FoldMenu/NativeMenuBarController.swift), [`MenuBarVisibilitySession.swift`](../Sources/FoldMenu/MenuBarVisibilitySession.swift), [`MenuBarVisibilityPreferences.swift`](../Sources/FoldMenu/MenuBarVisibilityPreferences.swift), [`NativeVisibilityPolicy.swift`](../Sources/FoldMenu/NativeVisibilityPolicy.swift), [`HostedMenuSnapshot.swift`](../Sources/FoldMenu/HostedMenuSnapshot.swift) | 앱별 표시 스위치 변경·복구 기록, 항목별 접기 가능 판정, MenuBarAgent 접근성 표본 |
+| macOS 27 숨김 | [`NativeMenuBarController.swift`](../Sources/FoldMenu/NativeMenuBarController.swift), [`MenuBarVisibilitySession.swift`](../Sources/FoldMenu/MenuBarVisibilitySession.swift), [`MenuBarVisibilityPreferences.swift`](../Sources/FoldMenu/MenuBarVisibilityPreferences.swift), [`NativeVisibilityPolicy.swift`](../Sources/FoldMenu/NativeVisibilityPolicy.swift), [`HostedMenuSnapshot.swift`](../Sources/FoldMenu/HostedMenuSnapshot.swift) | 앱별 표시 스위치 변경·복구 기록, 선택과 관리 집합의 차이 계산(`plan`)과 단일 동기화 경로(`reconcile`), MenuBarAgent 접근성 표본 |
 | 항목 검색 | [`MenuStore.swift`](../Sources/FoldMenu/MenuStore.swift)의 `MenuStore`, [`MenuElement.swift`](../Sources/FoldMenu/MenuElement.swift), [`MenuIconIndex.swift`](../Sources/FoldMenu/MenuIconIndex.swift) | 실행 중 앱의 AX 자식·좌표를 새로 읽고, 검색 회차 안에서 아이콘만 ID로 재사용 |
 | 실제 상태창 조회·이동 | [`MenuTransport.swift`](../Sources/FoldMenu/MenuTransport.swift), [`MenuWindowSnapshot.swift`](../Sources/FoldMenu/MenuWindowSnapshot.swift), [`MenuEventDelivery.swift`](../Sources/FoldMenu/MenuEventDelivery.swift) | 확인 회차별 WindowServer 목록으로 PID·창 ID·프레임 조회, 제한된 `⌘` 입력 전달, 이동 결과 검증 |
 | 메뉴 세션 | [`MenuSession.swift`](../Sources/FoldMenu/MenuSession.swift), [`NativeMenuPress.swift`](../Sources/FoldMenu/NativeMenuPress.swift) | 가능하면 `AXPress`, 불가능하면 좌표 클릭; 실제 팝업 출현·종료 관찰 |
@@ -99,6 +100,10 @@
 | 앱·저장소 브랜드 자산 | [`AppIcon.svg`](../Resources/AppIcon.svg), [`generate-brand-assets.swift`](../scripts/generate-brand-assets.swift), [`build.sh`](../scripts/build.sh) | 벡터 원본에서 PNG·ICNS·README 대표 이미지 생성, 앱 번들에 ICNS 포함 후 서명 |
 
 프로젝트는 Swift Package의 macOS 실행 타깃으로 구성된다. `scripts/build.sh`가 release 바이너리를 `dist/Fold Menu.app`에 넣고 서명·검증한다. Package의 최소 타깃은 macOS 14지만, **실제 동작 검증은 주로 macOS 26.6.2**에서 이루어졌다. 최소 빌드 타깃과 기능 호환성은 다른 주장이다.
+
+### macOS 27: 선택과 동기화 (0.3.0)
+
+macOS 27에서는 아이콘을 옮기지 않고 시스템의 앱별 메뉴바 표시 스위치를 끈다. 선택은 앱 번들 목록이며, 설정의 체크 목록으로 편집한다. `NativeMenuBarController.reconcile()`이 선택과 현재 숨긴 앱(관리 집합)의 차이만 반영하고, 시작·다시 접기·체크 변경·5초 점검이 모두 이 경로를 쓴다. 그래서 나중에 실행한 앱이나 오버플로에서 돌아온 앱도 다음 점검에서 접힌다. 스위치를 바꾸기 전에 원래 값을 복구 기록에 먼저 저장하고(`manage`), 숨김을 확인하지 못한 앱은 그 앱만 빼고 PID 단위로 재시도를 막는다. 메뉴 열기 실패와 대기 취소는 그 앱만 다시 숨긴다. 확인 자체가 불가능할 때만 전체를 복구하고, 사용자가 다시 조작할 때까지 자동 점검을 멈춘다. 아래 절은 macOS 26의 접기 방식이다.
 
 ### 접는 방식과 안전 경계
 
