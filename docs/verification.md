@@ -2,6 +2,7 @@
 
 최신 기록 (최근 순):
 
+- [2026-12-02 macOS 27 사용성 개선(0.3.0)](evidence/native-usability-2026-12-02.md)
 - [2026-12-02 macOS 27.2.1 재검증·복구 보완·메뉴 경로 실측](evidence/native-hardening-2026-12-02.md)
 - [2026-11-01 helper 소유 메뉴 항목 설정](evidence/native-helper-ownership-2026-11-01.md)
 - [2026-10-28 유휴 타이머와 설정 조회](evidence/native-overhead-2026-10-28.md)

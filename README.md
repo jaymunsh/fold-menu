@@ -4,16 +4,16 @@
 
 macOS 메뉴바 항목을 한 폴더에서 펼쳐 쓰는 네이티브 프로토타입입니다.
 
-**실기 검증 환경은 macOS 26.6.2, macOS 27.2 및 27.2.1, Apple silicon입니다.** macOS 27에서는 시스템의 앱별 메뉴바 표시 설정을 사용합니다. 폴더는 일반 아이콘 크기를 유지하며 접기용 빈 공간이나 오버플로 화살표를 만들지 않습니다. 27.2의 내장 화면과 외부 화면을 함께 연결한 구성에서 접기·메뉴 열기·복구를 확인했습니다. 같은 앱의 여러 항목은 아직 구분해 숨기지 않으며, 그런 항목은 건너뛰고 나머지를 접습니다. 아래의 macOS 14 이상은 빌드 대상 조건이며, 실기 검증 범위와는 다릅니다.
+**실기 검증 환경은 macOS 26.6.2, macOS 27.2 및 27.2.1, Apple silicon입니다.** macOS 27에서는 시스템의 앱별 메뉴바 표시 설정을 사용합니다. 폴더는 일반 아이콘 크기를 유지하며 접기용 빈 공간이나 오버플로 화살표를 만들지 않습니다. 27.2의 내장 화면과 외부 화면을 함께 연결한 구성에서 접기·메뉴 열기·복구를 확인했습니다. 같은 앱의 여러 항목은 아직 구분해 숨기지 않으며, 그런 항목은 건너뛰고 나머지를 접습니다. 메뉴를 열지 못한 앱이 있어도 나머지는 접힌 채 유지됩니다. 아래의 macOS 14 이상은 빌드 대상 조건이며, 실기 검증 범위와는 다릅니다.
 
 ## 개발자 설치
 
-macOS 14 이상과 Xcode Command Line Tools가 필요합니다. [GitHub Releases](https://github.com/jaymunsh/fold-menu/releases)에서 버전별 변경 기록과 소스 스냅샷을 제공합니다. 설치용 앱 ZIP은 제공하지 않으며, 저장소를 복제해 직접 빌드합니다. 현재 버전은 macOS 27 대응을 포함한 **0.2.1 프리릴리스**입니다.
+macOS 14 이상과 Xcode Command Line Tools가 필요합니다. [GitHub Releases](https://github.com/jaymunsh/fold-menu/releases)에서 버전별 변경 기록과 소스 스냅샷을 제공합니다. 설치용 앱 ZIP은 제공하지 않으며, 저장소를 복제해 직접 빌드합니다. 현재 버전은 macOS 27 대응을 포함한 **0.3.0 프리릴리스**입니다.
 
 ```sh
 git clone https://github.com/jaymunsh/fold-menu.git
 cd fold-menu
-git checkout v0.2.1
+git checkout v0.3.0
 bash scripts/build.sh
 open "dist/Fold Menu.app"
 ```
@@ -23,6 +23,10 @@ open "dist/Fold Menu.app"
 ## 편집 방식
 
 폴더에 넣고 빼는 편집은 사용자가 직접 합니다. 폴더에서 앱을 사용할 때 메뉴를 열고 다시 접습니다. macOS 27에서는 선택한 앱 하나만 잠시 표시합니다.
+
+**macOS 27:** 설정의 **폴더에 넣을 앱** 목록에서 체크합니다. 체크하면 그 앱만 바로 숨겨 폴더에 넣고, 해제하면 그 앱만 다시 표시합니다. 나중에 실행한 앱도 5초 안에 폴더로 들어갑니다. 같은 앱의 메뉴바 항목이 여러 개인 경우처럼 접을 수 없는 앱은 이유와 함께 표시하고 메뉴바에 그대로 둡니다. 실행 중이 아닌 앱은 체크된 동안만 목록에 남습니다.
+
+**macOS 26:**
 
 1. 설정에서 **항목 편집 시작**을 누릅니다.
 2. `⌘` 키를 누른 채 메뉴바 아이콘을 수평으로 옮깁니다.
@@ -50,7 +54,7 @@ open "dist/Fold Menu.app"
 
 ## 변경 기록
 
-버전별 수정 사항과 제한은 [CHANGELOG](CHANGELOG.md), macOS 27의 구조와 검증 범위는 [0.2.0 릴리스 기록](docs/releases/v0.2.0.md)과 [0.2.1 릴리스 기록](docs/releases/v0.2.1.md)에 정리했습니다. Docker Desktop처럼 메뉴 아이콘의 프로세스와 시스템 설정의 앱 ID가 다른 경우도 macOS가 제공하는 연결 정보로 처리합니다.
+버전별 수정 사항과 제한은 [CHANGELOG](CHANGELOG.md), macOS 27의 구조와 검증 범위는 [0.2.0](docs/releases/v0.2.0.md)·[0.2.1](docs/releases/v0.2.1.md)·[0.3.0](docs/releases/v0.3.0.md) 릴리스 기록에 정리했습니다. Docker Desktop처럼 메뉴 아이콘의 프로세스와 시스템 설정의 앱 ID가 다른 경우도 macOS가 제공하는 연결 정보로 처리합니다.
 
 ## 검증
 
